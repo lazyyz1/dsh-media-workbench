@@ -1,0 +1,10 @@
+# Import inside the authenticated office site. Keep internal and probe routes private.
+@mediaPrivate path /internal/media /internal/media/*
+respond @mediaPrivate 404
+@mediaPublic path /media/api/v1 /media/api/v1/*
+reverse_proxy @mediaPublic 127.0.0.1:3460 {
+    header_up -X-User-Id
+    header_up -X-Role
+    header_up -X-Employment-Epoch
+    header_up -X-Service-Token
+}

@@ -1,0 +1,26 @@
+[Unit]
+Description=DSH Media api
+After=network.target
+
+[Service]
+Type=simple
+User=dsh-media
+Group=dsh-media
+WorkingDirectory=/opt/dsh-media-workbench
+EnvironmentFile=-/etc/dsh-media/api.env
+ExecStart=/usr/bin/node /opt/dsh-media-workbench/server/api.mjs
+Restart=on-failure
+RestartSec=5
+Nice=15
+CPUQuota=100%
+MemoryHigh=1G
+MemoryMax=1536M
+IOWeight=20
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

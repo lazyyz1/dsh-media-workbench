@@ -1,0 +1,14 @@
+{
+  "videoId": "TEST-DEMO-001",
+  "mode": "paid",
+  "skeleton": ["question", "demonstration", "next_step"],
+  "spendFen": 50000,
+  "costPerAddedFen": 5000,
+  "evidenceIds": ["test-frame", "test-transcript"],
+  "analysis": {
+    "schema": "xsj.video-analysis.v2",
+    "verdict": { "text": "开场先展示操作步骤", "evidence_id": "test-frame" },
+    "hypotheses": [{ "text": "先提问可能有助于理解", "evidence_id": "test-transcript" }],
+    "recommendations": [{ "role": "editor", "action": "保留关键动作的近景", "evidence_id": "test-frame" }]
+  }
+}
