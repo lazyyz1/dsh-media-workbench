@@ -22,9 +22,12 @@ test('插件包、Cordis 补丁和导航入口同源', () => {
   assert.equal(navigation, manifest)
   assert.equal(manifest.id, 'media')
   assert.equal(manifest.entry, '/media')
-  assert.deepEqual(manifest.roles, ['boss', 'ops', 'shooter', 'editor', 'media_buyer', 'admin'])
+  assert.equal(manifest.runtime, 'external-web')
+  assert.equal(manifest.roles, undefined)
+  assert.deepEqual(manifest.accessRoles, ['member', 'access_admin', 'board_reader'])
+  assert.deepEqual(manifest.domainRoles, ['boss', 'ops', 'shooter', 'editor', 'media_buyer', 'admin', 'acting_reviewer'])
   assert.deepEqual(manifest.offboard, ['revoke-session'])
-  assert.throws(() => manifest.roles.push('demo'), TypeError)
+  for (const roles of [manifest.accessRoles, manifest.domainRoles]) assert.throws(() => roles.push('demo'), TypeError)
   assert.equal(apply({}, {}), manifest)
   assert.equal(pkg.dependencies, undefined)
   assert.equal(pkg.devDependencies, undefined)
@@ -34,7 +37,18 @@ test('API 与 Worker 单独启动且均受 systemd 资源约束', () => {
   for (const [name, path] of [['api', 'server/api.mjs'], ['worker', 'worker/index.mjs']]) {
     const unit = read('deploy/linux/dsh-media-' + name + '.service').split(/\r?\n/)
     for (const line of ['Nice=15', 'CPUQuota=100%', 'MemoryHigh=1G', 'MemoryMax=1536M', 'IOWeight=20',
-      'PrivateTmp=true', 'ProtectSystem=strict', 'ExecStart=/usr/bin/node /opt/dsh-media-workbench/' + path])
+      'PrivateTmp=true', 'ProtectSystem=strict', 'ProtectHome=true', 'NoNewPrivileges=true', 'UMask=0077',
+      'StateDirectory=dsh-media', 'StateDirectoryMode=0700', 'CacheDirectory=dsh-media', 'CacheDirectoryMode=0700',
+      'ReadWritePaths=/var/lib/dsh-media /var/cache/dsh-media', 'ExecStart=/usr/bin/node /opt/dsh-media-workbench/' + path])
       assert.ok(unit.includes(line), line)
   }
+})
+
+test('公网仅经办公网关，探针和内部接口不可达，剥离身份头', () => {
+  const caddy = read('deploy/caddy/media.Caddyfile.example')
+  assert.match(caddy, /@mediaPrivate path \/internal\/media \/internal\/media\/\* \/healthz \/readyz\s+respond @mediaPrivate 404/)
+  assert.match(caddy, /@mediaPublic path \/media \/media\/\*\s+reverse_proxy @mediaPublic 127\.0\.0\.1:3083/)
+  assert.doesNotMatch(caddy, /3460/)
+  for (const header of ['Forwarded','X-Forwarded-*','X-Media-*','X-Office-Identity','X-Service-Token',
+    'X-User-Id','X-Role','X-Employment-Epoch']) assert.ok(caddy.includes('header_up -' + header))
 })

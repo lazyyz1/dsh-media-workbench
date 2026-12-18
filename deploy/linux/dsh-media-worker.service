@@ -21,6 +21,11 @@ ProtectSystem=strict
 ProtectHome=true
 NoNewPrivileges=true
 UMask=0077
+StateDirectory=dsh-media
+StateDirectoryMode=0700
+CacheDirectory=dsh-media
+CacheDirectoryMode=0700
+ReadWritePaths=/var/lib/dsh-media /var/cache/dsh-media
 
 [Install]
 WantedBy=multi-user.target

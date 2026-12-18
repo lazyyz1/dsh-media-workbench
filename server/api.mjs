@@ -1,27 +1,160 @@
 import { createServer } from 'node:http'
-import { resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { accessSync, constants, statSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadConfig } from './config.mjs'
+import { openDatabase, transaction } from './db/connection.mjs'
+import { checkSchema } from './db/migrate.mjs'
+import { paths, sha256, identifier } from '../shared/contracts/office-identity-v1.mjs'
+import { createOfficeVerifier, deny, ServiceError } from './auth/office-verifier.mjs'
+import { exchangeSession, applyEmploymentRevocation, applyGrantChange, audit } from './auth/session-service.mjs'
+import { rejectSpoofed, requireAuthorized, localSession, permissions } from './auth/authorization.mjs'
 
-export function createMediaApiServer(config = loadConfig()) {
+const services = new Map([[paths.exchange, exchangeSession], [paths.revoke, applyEmploymentRevocation],
+  [paths.grant, applyGrantChange]])
+
+async function readBytes(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    if ((size += chunk.length) > 16384) deny(413, 'BODY_TOO_LARGE')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+function authority(url) {
+  if (!url) return
+  return { async checkAuthorization(data, { signal }) {
+    const response = await fetch(url, { method: 'POST', signal, redirect: 'error',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
+    if ([401,403].includes(response.status)) return { status: 'INVALID' }
+    if (!response.ok) return { status: 'UNAVAILABLE' }
+    return response.json()
+  } }
+}
+
+function scope(db, actor, id, write) {
+  const video = db.prepare('SELECT * FROM videos WHERE tenant_id=? AND video_id=?').get(actor.tenantId, id)
+  if (!video) deny(404, 'NOT_FOUND')
+  const { domainRoles } = permissions(db, actor, video)
+  if (!domainRoles.length || write && !domainRoles.some(r => r === 'boss' || r === 'ops')) deny(403, 'FORBIDDEN')
+  return video
+}
+
+function enqueue(db, req, videoId, raw) {
+  const key = req.headers['idempotency-key']
+  let payload
+  try { payload = JSON.parse(raw) } catch { deny(400, 'INVALID_BODY') }
+  if (!identifier(key) || !Number.isSafeInteger(payload?.version) || Object.keys(payload).length !== 1)
+    deny(400, 'INVALID_SYNC')
+  return transaction(db, () => {
+    const actor = localSession(req, db)
+    const video = scope(db, actor, videoId, true)
+    const digest = sha256(raw)
+    const prior = db.prepare(`SELECT * FROM outbox_jobs WHERE tenant_id=? AND person_id=? AND idempotency_key=?`)
+      .get(actor.tenantId, actor.personId, key)
+    if (prior) {
+      if (prior.video_id !== videoId || prior.payload_sha256 !== digest || prior.employment_epoch !== actor.employmentEpoch
+        || prior.authz_version !== actor.authzVersion) deny(409, 'IDEMPOTENCY_CONFLICT')
+      return { jobId: prior.job_id, status: prior.status }
+    }
+    if (video.version !== payload.version) deny(409, 'VERSION_CONFLICT')
+    const jobId = randomUUID()
+    const now = Date.now()
+    db.prepare(`INSERT INTO outbox_jobs(tenant_id,person_id,employment_epoch,grant_version,authz_version,
+      job_id,video_id,video_version,action,idempotency_key,payload_sha256,created_at)
+      VALUES(?,?,?,?,?,?,?,?,'dossier.sync',?,?,?)`)
+      .run(actor.tenantId, actor.personId, actor.employmentEpoch, actor.grantVersion, actor.authzVersion,
+        jobId, videoId, video.version, key, digest, now)
+    audit(db, actor, 'dossier.sync', jobId, 'pending', now)
+    return { jobId, status: 'pending' }
+  })
+}
+
+export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const { host, port } = loadConfig({ MEDIA_HOST: config.host, MEDIA_PORT: config.port })
   const capabilities = Object.fromEntries(['storage', 'asr', 'ai', 'feishu']
     .map(key => [key, config.capabilities?.[key] === true]))
-  const server = createServer((req, res) => {
+  const { dbPath, stateDir, officeOrigin } = config
+  const authorityClient = dependencies.authorityClient ?? config.authorityClient ?? authority(config.authorityUrl)
+  let db = dependencies.db ?? config.db
+  const owned = !db && !!dbPath
+  const mode = db || dbPath ? 'database' : 'skeleton'
+  let verifier
+  try { verifier = createOfficeVerifier({ ...config, ...dependencies }) } catch { /* refuse service requests */ }
+  function ready() {
+    if (mode === 'skeleton') return true
+    try {
+      if (!db || !verifier || !checkSchema(db)) return false
+      const path = db.location()
+      for (const dir of new Set([path && dirname(path), stateDir || (path && dirname(path))].filter(Boolean))) {
+        if (!statSync(dir).isDirectory()) return false
+        accessSync(dir, constants.R_OK | constants.W_OK)
+      }
+      return true
+    } catch { return false }
+  }
+  const server = createServer(async (req, res) => {
     const path = req.url.split('?')[0]
+    const method = req.method
     function send(status, data) {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
       res.end(JSON.stringify(data))
     }
-    if (req.method === 'GET' && (path === '/healthz' || path === '/readyz'))
-      return send(200, { service: 'media-api', status: path === '/healthz' ? 'ok' : 'ready',
-        mode: 'skeleton', capabilities })
-    // No session verifier or service credential verifier exists in Batch 0.
-    if (/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(401, { error: 'verified_session_required' })
-    if (/^\/internal\/media\/v1(?:\/|$)/.test(path)) return send(401, { error: 'service_auth_required' })
-    return send(404, { error: 'not_found' })
+    try {
+      if (method === 'GET' && (path === '/healthz' || path === '/readyz')) {
+        const live = path === '/healthz'
+        const ok = live || ready()
+        return send(ok ? 200 : 503, { service: 'media-api', status: live ? 'ok' : ok ? 'ready' : 'unavailable',
+          mode, capabilities })
+      }
+      const internal = /^\/internal\/media\/v1(?:\/|$)/.test(path)
+      if (!internal && !/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(404, { error: 'not_found' })
+      if (!db || !verifier || !ready()) deny()
+      rejectSpoofed(req.headers)
+      if (internal) {
+        const handler = services.get(req.url)
+        const jws = req.headers['x-office-assertion']
+        if (!handler || method !== 'POST' || !jws || req.headers.authorization || req.headers.origin) deny()
+        return send(200, handler({ method, path, jws, rawBody: await readBytes(req) }, { db, verifier }))
+      }
+      if (req.headers['x-office-assertion']) deny()
+      const match = /^\/media\/api\/v1\/videos\/([A-Z0-9_-]{1,80})\/(summary|dossier\/sync)$/.exec(path)
+      const write = method === 'POST' && match?.[2] === 'dossier/sync'
+      let raw
+      if (write) {
+        localSession(req,db)
+        if (!officeOrigin || req.headers.origin !== officeOrigin
+          || req.headers['x-csrf-token'] !== sha256(req.headers.authorization)) deny(403, 'INVALID_SOURCE')
+        raw = await readBytes(req)
+      }
+      const actor = await requireAuthorized(req, { db, authorityClient, action: write ? 'dossier.sync' : 'media.read',
+        sensitive: write })
+      if (method === 'GET' && path === '/media/api/v1/me') {
+        const grants = permissions(db, actor)
+        if (!grants.domainRoles.length) deny(403, 'FORBIDDEN')
+        return send(200, { ...actor, ...grants })
+      }
+      if (method === 'GET' && match?.[2] === 'summary') {
+        const video = scope(db, actor, match[1], false)
+        return send(200, { videoId: video.video_id, version: video.version, totalPlays: video.total_plays })
+      }
+      if (write) return send(202, enqueue(db, req, match[1], raw))
+      send(404, { error: 'not_found' })
+    } catch (error) {
+      if (error instanceof ServiceError) return send(error.status, { error: error.message })
+      send(503, { error: 'SERVICE_UNAVAILABLE' })
+    }
   })
-  server.start = () => server.listen(port, host)
+  server.start = () => {
+    if (owned && !db) {
+      try { db = openDatabase(dbPath, { create: false, preflight: checkSchema }) } catch { /* readyz reports failure */ }
+    }
+    return server.listen(port, host)
+  }
+  if (owned) server.on('close', () => { db?.close(); db = undefined })
   return server
 }
 

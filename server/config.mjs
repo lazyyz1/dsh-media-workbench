@@ -21,5 +21,30 @@ export function loadConfig(env = process.env) {
     ai: configured('AI', 'AI_API_KEY'),
     feishu: configured('FEISHU', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET'),
   })
-  return Object.freeze({ host, port, capabilities })
+  const config = { host, port, capabilities }
+  for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR',
+    feishuSpaceId: 'FEISHU_SPACE_ID', feishuParentNodeToken: 'FEISHU_PARENT_NODE_TOKEN',
+    authorityUrl: 'AUTHORITY_URL', officeOrigin: 'OFFICE_ORIGIN' })) {
+    const value = env['MEDIA_' + suffix]
+    if (!value) continue
+    if (key === 'authorityUrl' || key === 'officeOrigin') {
+      const url = URL.parse(value)
+      if (!url || url.username || url.password || url.hash || url.search
+        || !(url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')
+        || key === 'officeOrigin' && url.origin !== value) throw new Error('Invalid MEDIA_' + suffix)
+    }
+    config[key] = value
+  }
+  for (const [key, suffix] of [['trustedExchangeKeys','EXCHANGE'], ['trustedEventKeys','EVENT']]) {
+    const raw = env['MEDIA_TRUSTED_' + suffix + '_KEYS_JSON']
+    if (raw) {
+      try {
+        const keys = JSON.parse(raw)
+        if (!keys || Array.isArray(keys) || typeof keys !== 'object'
+          || Object.values(keys).some(k => typeof k !== 'string')) throw new Error()
+        config[key] = Object.freeze(keys)
+      } catch { throw new Error('Invalid trusted keys') }
+    }
+  }
+  return Object.freeze(config)
 }

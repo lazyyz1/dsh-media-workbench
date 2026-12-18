@@ -1,8 +1,13 @@
 # Import inside the authenticated office site. Keep internal and probe routes private.
-@mediaPrivate path /internal/media /internal/media/*
+@mediaPrivate path /internal/media /internal/media/* /healthz /readyz
 respond @mediaPrivate 404
-@mediaPublic path /media/api/v1 /media/api/v1/*
-reverse_proxy @mediaPublic 127.0.0.1:3460 {
+@mediaPublic path /media /media/*
+reverse_proxy @mediaPublic 127.0.0.1:3083 {
+    header_up -Forwarded
+    header_up -X-Forwarded-*
+    header_up -X-Media-*
+    header_up -X-Office-Identity
+    header_up -X-Office-Assertion
     header_up -X-User-Id
     header_up -X-Role
     header_up -X-Employment-Epoch

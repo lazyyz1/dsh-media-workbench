@@ -1,5 +1,7 @@
 # Batch 0 基线与迁移清单
 
+以下保留 Batch 0 当时的批次记录。方案 D 将身份、网关与原生写档分别列入 1A、1B、1C。表内曾列为 B2 的飞书受管区块能力提前至 1C 验证，完整证据流水线与业务迁移仍按后续批次验收。当前边界见 [架构说明](architecture-v2.md)。
+
 附注标签 frontend-2026-12-18 的对象为 06aa14b31ad73b6347cf0e5485adbf30bf69710c。标签解引用、main 和 feat/media-v2 起点均为 d0bdc3991702cd79e95bed5f00cd0a4780a44cb2。原型包含 121 个前端跟踪文件及 4 篇旧文档。可用 git show 标签名:路径 回查。忽略的本机产物不参与迁移。
 
 五个文件逐项核对共 36 条，PORT 17 / REWRITE 10 / RETIRE 9。PORT 指迁移业务断言，测试目标位于 tests/legacy-contract/，文件后缀为 .test.mjs。REWRITE 需 B1（Batch 1 服务与数据库）或 B2（Batch 2 飞书与证据）重建。RETIRE 表示取消原型机制。

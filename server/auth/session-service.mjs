@@ -1,0 +1,93 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { paths, sha256 } from '../../shared/contracts/office-identity-v1.mjs'
+import { transaction } from '../db/connection.mjs'
+import { deny } from './office-verifier.mjs'
+
+const owner = 'tenant_id=? AND person_id=?'
+const subject = v => [v.tenantId, v.personId]
+const roles = list => JSON.stringify([...list].sort())
+const current = (db, v) => db.prepare('SELECT * FROM media_principals WHERE ' + owner).get(...subject(v))
+
+export function audit(db, actor, action, id, status, now) {
+  db.prepare('INSERT INTO media_audit_events VALUES(?,?,?,?,?,?,?)')
+    .run(...subject(actor), randomUUID(), action, id, status, now)
+}
+function consume(db, claims) {
+  if (!db.prepare('INSERT OR IGNORE INTO media_used_jtis VALUES(?,?,?,?)')
+    .run(claims.tenantId, claims.aud, claims.jti, claims.exp * 1000).changes) deny(401, 'REPLAY')
+}
+function invalidate(db, v, now) {
+  const revoke = table => db.prepare(`UPDATE ${table} SET revoked_at=? WHERE ${owner} AND revoked_at IS NULL`)
+    .run(now, ...subject(v)).changes
+  return {
+    revokedSessions: revoke('media_sessions'),
+    cancelledJobs: db.prepare(`UPDATE outbox_jobs SET status='cancelled' WHERE ${owner}
+      AND status IN ('pending','queued','running','retry')`).run(...subject(v)).changes,
+    invalidatedGrants: revoke('media_role_grants') + revoke('media_account_grants'),
+  }
+}
+function project(db, value, status, grantVersion, authzVersion, access, sessionVersion) {
+  db.prepare(`INSERT INTO media_principals(tenant_id,person_id,employment_epoch,grant_version,authz_version,
+    employment_status,plugin_roles,session_version) VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(tenant_id,person_id) DO UPDATE SET employment_epoch=excluded.employment_epoch,
+    grant_version=excluded.grant_version,authz_version=excluded.authz_version,employment_status=excluded.employment_status,
+    plugin_roles=excluded.plugin_roles,session_version=excluded.session_version`)
+    .run(...subject(value), value.employmentEpoch, grantVersion, authzVersion, status, roles(access), sessionVersion)
+}
+
+export function exchangeSession(request, { db, verifier, now = Date.now() }) {
+  const { claims, value: p } = verifier(request, paths.exchange, now)
+  return transaction(db, () => {
+    consume(db, claims)
+    const old = current(db, p)
+    const same = old?.employment_epoch === p.employmentEpoch
+    if (old?.employment_epoch > p.employmentEpoch || same && (old.employment_status !== 'active'
+      || p.grantVersion < old.grant_version || p.sessionVersion < old.session_version
+      || p.grantVersion === old.grant_version && roles(p.pluginRoles) !== old.plugin_roles)) deny(403, 'STALE_IDENTITY')
+    const changed = !same || old.grant_version !== p.grantVersion
+    const authzVersion = changed ? (old?.authz_version ?? 0) + 1 : old.authz_version
+    if (old && changed) invalidate(db, p, now)
+    else if (same && p.sessionVersion > old.session_version)
+      db.prepare(`UPDATE media_sessions SET revoked_at=? WHERE ${owner} AND revoked_at IS NULL`).run(now, ...subject(p))
+    project(db, p, 'active', p.grantVersion, authzVersion, p.pluginRoles, p.sessionVersion)
+    const token = randomBytes(32).toString('base64url')
+    const expiresAt = Math.min(now + 60000, p.expiresAt * 1000)
+    db.prepare(`INSERT INTO media_sessions(tenant_id,person_id,employment_epoch,grant_version,authz_version,
+      session_version,session_id,token_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`)
+      .run(...subject(p), p.employmentEpoch, p.grantVersion, authzVersion, p.sessionVersion, p.sessionId, sha256(token), expiresAt)
+    audit(db, p, 'session.exchange', p.requestId, 'issued', now)
+    return { token, expiresAt, authzVersion }
+  })
+}
+
+function applyEvent(request, { db, verifier, now = Date.now() }, path) {
+  const { claims, value: event } = verifier(request, path, now)
+  const { tenantId, employmentEpoch, eventId, grantVersion } = event
+  return transaction(db, () => {
+    const receipt = db.prepare('SELECT * FROM media_revocation_receipts WHERE tenant_id=? AND event_id=?')
+      .get(tenantId, eventId)
+    if (receipt) {
+      if (receipt.payload_sha256 !== claims.bodySha256) deny(409, 'EVENT_CONFLICT')
+      return JSON.parse(receipt.receipt_json)
+    }
+    consume(db, claims)
+    const old = current(db, event)
+    const result = { eventId, employmentEpoch, status: 'applied' }
+    if (old?.employment_epoch > employmentEpoch) result.status = 'ignored_stale_epoch'
+    else {
+      const same = old?.employment_epoch === employmentEpoch
+      const revoke = path === paths.revoke
+      if (!revoke && same && (old.employment_status !== 'active' || grantVersion <= old.grant_version))
+        deny(409, 'STALE_GRANT')
+      Object.assign(result, invalidate(db, event, now))
+      project(db, event, revoke ? 'revoked' : 'active', revoke ? (same ? old.grant_version : 0) : grantVersion,
+        (old?.authz_version ?? 0) + 1, revoke ? [] : event.roles, same ? old.session_version : 0)
+    }
+    audit(db, event, event.eventType, eventId, result.status, now)
+    db.prepare('INSERT INTO media_revocation_receipts VALUES(?,?,?,?,?,?)')
+      .run(...subject(event), eventId, claims.bodySha256, JSON.stringify(result), now)
+    return result
+  })
+}
+export const applyEmploymentRevocation = (request, options) => applyEvent(request, options, paths.revoke)
+export const applyGrantChange = (request, options) => applyEvent(request, options, paths.grant)

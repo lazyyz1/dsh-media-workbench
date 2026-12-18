@@ -6,6 +6,8 @@ import http from 'node:http'
 import https from 'node:https'
 import timers from 'node:timers'
 import fs from 'node:fs'
+import sqlite from 'node:sqlite'
+import { setup, listen } from './support/office.mjs'
 import { syncBuiltinESMExports } from 'node:module'
 import { loadConfig } from '../server/config.mjs'
 
@@ -13,6 +15,7 @@ test('导入、连续三次 apply 和 Worker 生命周期均不监听、不迁�
   const calls = []
   const deny = key => () => { calls.push(key); throw new Error('Forbidden startup action: ' + key) }
   for (const [target, keys] of [
+    [sqlite, ['DatabaseSync']],
     [net.Server.prototype, ['listen']], [net.Socket.prototype, ['connect']],
     [globalThis, ['fetch', 'setInterval', 'setTimeout']], [timers, ['setInterval', 'setTimeout']],
     [http, ['request', 'get']], [https, ['request', 'get']],
@@ -25,6 +28,8 @@ test('导入、连续三次 apply 和 Worker 生命周期均不监听、不迁�
     const { apply, pluginMeta } = await import('../index.mjs?isolation')
     for (let i = 0; i < 3; i++) assert.equal(await apply(ctx, {}), pluginMeta)
     await import('../server/api.mjs?isolation')
+    await import('../server/db/migrate.mjs?isolation')
+    await import('../scripts/verify-feishu-v2-live.mjs?isolation')
     const { createMediaWorker } = await import('../worker/index.mjs?isolation')
     const worker = createMediaWorker(loadConfig({}))
     assert.equal(worker.status().running, false)
@@ -81,4 +86,25 @@ test('回环 HTTP 探针无密钥，两类路由均拒绝伪造身份和未认�
     }
   }
   assert.equal((await fetch(origin + '/other')).status, 404)
+})
+
+test('就绪探针实查迁移、密钥、目录和撤权表，存活探针不泄漏配置', async t => {
+  const { db, config } = setup(t)
+  for (const options of [{ ...config, stateDir: 'test-missing-dir' }, { port: 0 }, config]) {
+    const call = await listen(t, options, { db })
+    assert.equal((await call('/readyz')).status, options === config ? 200 : 503)
+    const live = await call('/healthz')
+    assert.equal(live.status, 200)
+    assert.doesNotMatch(JSON.stringify(live.body), /key|dir|path|test-|secret/i)
+    if (options === config) {
+      db.exec('UPDATE schema_migrations SET version=0')
+      assert.equal((await call('/readyz')).status, 503)
+      db.exec('UPDATE schema_migrations SET version=1; DROP TABLE media_revocation_receipts')
+      assert.equal((await call('/readyz')).status, 503)
+    }
+  }
+  const missing = 'test-missing-db.sqlite'
+  const call = await listen(t, { ...config, dbPath: missing })
+  assert.equal((await call('/readyz')).status, 503)
+  assert.equal(fs.existsSync(missing), false)
 })

@@ -1,6 +1,6 @@
 # 鑫世界新媒体工作台 v2
 
-Batch 0 提供 Cordis 导航声明、独立回环 API、空载 Worker 和可离线复算的领域契约。初始状态没有业务会话、数据库、外部服务调用或可操作的生产页面。
+方案 D 下，Batch 1A 提供独立 SQLite、签名换票与撤权，Batch 1C 提供独立飞书写档器和受控验收脚本。Batch 1B 由办公网关另行接入。默认仍为无库骨架，Worker 不自动消费，Cordis 只声明入口。
 
 Node.js 24，仓库根目录直接执行，无需安装依赖。
 
@@ -12,7 +12,7 @@ npm run start:api
 npm run start:worker
 ```
 
-API 默认监听 127.0.0.1 的 3460 端口。GET /healthz 和 /readyz 返回骨架进程状态。业务和内部接口均拒绝未验证请求。Worker 可用 Ctrl+C 停止。
+API 默认监听 127.0.0.1 的 3460 端口。配置 MEDIA_DB_PATH 后先按架构文档完成备份和恢复演练，单独执行 npm run migrate。API 不做迁移。Worker 可用 Ctrl+C 停止。
 
 - [40 条工程红线](AGENTS.md)
 - [架构与配置](docs/architecture-v2.md)

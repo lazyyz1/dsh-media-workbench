@@ -1,16 +1,25 @@
-# 三层插件与部署边界
+# 方案 D 与运行边界
 
-| 进程 | 入口 | 边界 |
-|---|---|---|
-| Cordis | index.mjs、cordis.patch.yml | 按 sales-inbox 岗位卡和 Work Pulse 的 insert 格式声明 media。apply 幂等返回只读清单，无网络或后台任务 |
-| API | server/api.mjs | createMediaApiServer(config) 构造未监听的 Node HTTP Server。显式 start() 绑定回环，close() 释放 |
-| Worker | worker/index.mjs | createMediaWorker(config) 暴露 start、stop、status。仅独立 CLI 保持空载等待终止信号，不注册队列或付费客户端 |
+中立契约先行，新媒体独立运行，公共能力渐进剥离。办公底座管理租户、员工、任职周期、统一登录和插件准入。新媒体只持有已验签主体的投影，使用独立 SQLite 维护领域授权、作品、任务、审计与回执。禁止连接销售库、导入销售代码、按姓名认领、独立员工 OAuth 和按员工启动 Harness。销售管理员没有隐含准入权。
 
-shared/ 为纯函数，接收服务端解析好的角色、派工与账号授权。交接返回新对象，接收须提供 rawVersion。备注不含提取码，share.passcode 仅限受控内存，后续持久化需独立密文列和对象级权限。不得直接序列化交接对象给前端。排期为 UTC+8 本地分钟，默认占用一分钟，可传实际时长，区间左闭右开。
+| 批次 | 责任与验收边界 |
+|---|---|
+| 1A | 本仓原生 Node.js 24 持久化、身份验证、事件接收、权限与最小 HTTP API |
+| 1B | 办公侧另行完成插件注册、登录、来源及 CSRF 验证、服务间认证、实时复验、持久事件投递与告警。上线前须完成联合负例测试 |
+| 1C | 本仓原生六节写档器，离线故障注入与独立实机脚本。真写、电脑和手机目视均须单独验收 |
+| 后续 | 完整生产流程、发布与资金账务、FFmpeg 和 ASR 流水线、操作页面与看板 |
 
-## 配置
+## 进程
 
-MEDIA_HOST 只接受 127.0.0.1，MEDIA_PORT 为 0 到 65535 的十进制整数，测试用 0。能力开关只接受 true 或 false，默认 false。必须同时具备下表全部环境变量，值须为 8 到 4096 个可见 ASCII 字符。
+- Cordis 的 index.mjs、cordis.patch.yml 和 plugin/client 仅声明导航。重复 apply 无副作用。运行时为 external-web。公司角色为 member、access_admin、board_reader。只有 member 可换取本工作台会话。业务角色见 manifest.domainRoles。
+- 浏览器经 Caddy 到办公网关 127.0.0.1:3083 的 /media 与 /media/*，再由网关转发给回环 API。公网屏蔽探针及内部路由，去除所有外来身份头。网关另须剥离客户端 Authorization、Cookie、内部断言和 CSRF 证明，验证办公会话后才可构造新请求。
+- createMediaApiServer(config, { db, authorityClient }) 仅构造，start 才监听，close 仅关闭自建连接。内部 HTTP 与业务 HTTP 的凭证不可互换。
+- Worker 独立启动、停止，默认空载。worker/dossier-authorization.mjs 的 createDossierJobGuard 供显式执行器注入，核对任务、任期、岗位、项目、业务线、账号、作品版本、资金字段与目录 ACL，每次写前在线复验。当前 API 只入队，未启用生产消费者。
+- Linux 模板依赖 dsh-media 服务账户、Node.js 24 与独立环境文件。仅写 /var/lib/dsh-media 与 /var/cache/dsh-media。上线前验证服务用户无法读取销售资产和密钥，禁止将服务密钥传给员工子进程。
+
+## 配置与探针
+
+MEDIA_HOST 只接受 127.0.0.1，MEDIA_PORT 为 0 到 65535 的十进制整数，默认 3460，测试用 0。能力开关只接受 true 或 false，默认 false。须具备对应全部凭据，每项 8 到 4096 个可见 ASCII 字符。
 
 | 开关 | 对应变量 |
 |---|---|
@@ -19,10 +28,41 @@ MEDIA_HOST 只接受 127.0.0.1，MEDIA_PORT 为 0 到 65535 的十进制整数�
 | MEDIA_AI_ENABLED | MEDIA_AI_API_KEY |
 | MEDIA_FEISHU_ENABLED | MEDIA_FEISHU_APP_ID、MEDIA_FEISHU_APP_SECRET |
 
-探针只返回配置开关与进程状态，ready 只表示骨架可响应，未检测供应商连通或凭据有效性。两个 API 前缀 /media/api/v1 和 /internal/media/v1 均固定拒绝，任何 Cookie、角色头、Bearer 或服务头都不能解锁。
+| 可选变量 | 含义 |
+|---|---|
+| MEDIA_DB_PATH、MEDIA_STATE_DIR | 专用库文件与现有状态目录。未指定状态目录时使用库所在目录。禁止指向其他业务库 |
+| MEDIA_TRUSTED_EXCHANGE_KEYS_JSON、MEDIA_TRUSTED_EVENT_KEYS_JSON | 两个独立 JSON 对象，键为 kid，值为 Ed25519 SPKI 公钥 PEM。不得共享密钥材料 |
+| MEDIA_AUTHORITY_URL | 权威检查完整 POST 地址。使用受信 HTTPS 或 127.0.0.1 上的服务认证代理。生产须由办公侧提供受保护的服务通道 |
+| MEDIA_OFFICE_ORIGIN | 允许的精确办公 Origin，缺失则拒绝业务写入 |
+| MEDIA_FEISHU_SPACE_ID、MEDIA_FEISHU_PARENT_NODE_TOKEN | 受控目录配置，执行前按租户、档位与授权核实。配置不会触发调用 |
+| MEDIA_FEISHU_API_ORIGIN | 显式传输客户端的可信 OpenAPI HTTPS 源，由部署环境提供，禁止接收浏览器输入 |
 
-## 后续接入
+GET /healthz 只报告存活、模式与能力布尔值。未配置也未注入库时 /readyz 返回 200 和 skeleton，所有业务与内部接口均 401。配置库后核对数据库可读、完整 schema 版本、撤权表、写目录和两组密钥，失败返回 503。就绪不代表权威服务或供应商在线。敏感请求另做实时检查。
 
-Batch 1 在办公底座登记岗位、接入验证会话与独立服务认证、任职周期撤销、数据库迁移与权限分表。补齐版本锁、审计事件、发布回执和快照幂等。团队可见性需按对象投影，操作人从可信会话取得。
+## 独立迁移与回退
 
-Batch 2 接授权证据处理与飞书回写。执行前验额度和 ACL。deploy/ 提供模板，Linux 假设已提供 dsh-media 账户和 /usr/bin/node 24。仅将 Caddy 片段引入已鉴权站点，入口页面由宿主负责。未注册生产岗位、安装服务或执行部署。
+1. 停止访问目标库的进程。确认独立目录和文件所有者，首次部署使用全新空库。已有库先做 SQLite 一致性备份，在隔离路径恢复并核验 integrity_check、foreign_key_check、迁移版本和关键回执。禁止仅复制活跃 WAL 库的主文件。
+2. 设置 MEDIA_DB_PATH 后独立执行 `npm run migrate`。v1 仅初始化空库，13 张表在同步事务中建立。重复执行核对版本，未知版本拒绝。文件库使用 WAL、FULL、外键和 5000 ms 忙等待。内存测试使用 SQLite 的 memory 日志。
+3. 启动 API 后核对两个探针、签名负例和跨租户负例。版本不符、回执不全或目录不可写时停止切换。回退时停写并保留现场，恢复已验证的完整副本及对应程序，重新对账外部结果。新库首次上线失败可切回无库骨架。禁止自动删表或回放未知结果的写请求。
+
+## 1B 对接契约
+
+权威字段和精确结构见 [office-identity-v1.mjs](../shared/contracts/office-identity-v1.mjs)。内部 POST 用 X-Office-Assertion 传紧凑 Ed25519 JWS，头仅 alg=EdDSA 和 kid。iss=dsh-office-platform，pluginId=media。签名包含 sub、tenantId、employmentEpoch、jti、iat、exp、method、原始 path 和小写十六进制 bodySha256。时间为 Unix 秒，最长 30 秒，禁止重放。原始 UTF-8 JSON 字节上限 16 KiB，禁止签名后重新序列化。事件重投按租户、事件 ID 与原始摘要确认。
+
+| 内部路径 | 受众与请求体 |
+|---|---|
+| POST /internal/media/v1/session-exchange | dsh-media-api，OfficePrincipalV1。声明另含与正文一致的 grantVersion、pluginRoles、sessionId、sessionVersion |
+| POST /internal/media/v1/employment-revocations | dsh-media-events，EmploymentRevocationEventV1。未知任期也可预先冻结，迟到旧任期仅记回执和审计 |
+| POST /internal/media/v1/grant-changes | dsh-media-events，GrantChangeEventV1。岗位变化递增 grantVersion，旧会话、授权和任务失效，禁止恢复旧任期权限 |
+
+令牌只在网关与服务间传递，寿命上限 60 秒，返回的 expiresAt 为 Unix 毫秒。数据库只保存令牌 SHA-256。首次换票不授予领域权限，业务访问需要服务端同任期、同版本、同项目与业务线的岗位及账号授权。可按作品进一步限制。管理员无默认金额权限。
+
+| 业务接口 | 规则 |
+|---|---|
+| GET /media/api/v1/me | 返回最小主体版本、领域岗位和资金资格。无本地授权返回 403 |
+| GET /media/api/v1/videos/:videoId/summary | 返回本租户授权作品的片号、版本与总播放。所有角色均不返回账务 |
+| POST /media/api/v1/videos/:videoId/dossier/sync | 负责人或运营，正文 `{"version":1}`，Idempotency-Key 必填。网关校验浏览器来源与 CSRF 后传精确 Origin 和 X-CSRF-Token，后者为完整 Authorization 头值的 SHA-256 小写十六进制摘要。相同请求返回原任务，冲突 409 |
+
+敏感动作即时 POST AuthorityCheckRequestV1。结果只接受单字段 status。VALID 后再验本地权限，INVALID 清理对应会话，UNAVAILABLE、超时、格式错误或无客户端均返回 503 SERVICE_UNAVAILABLE。无历史授权宽限。
+
+shared/ 保持纯函数。排期按 UTC+8 本地分钟，区间左闭右开。交接按 rawVersion，share.passcode 只在受控内存中使用，禁止直接投影交接对象。
