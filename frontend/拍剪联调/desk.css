@@ -1,0 +1,964 @@
+.settings .defaults {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.position {
+  flex: none;
+  font-size: 12px;
+  color: var(--sub);
+}
+.workload button {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 12px;
+}
+.crew-note {
+  display: block;
+  font-size: 12px;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .settings .defaults {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .settings .defaults {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Full-height desk. Only the queue and discussion scroll on desktop. */
+.studio-scrim {
+  background: var(--surface);
+}
+.sheet.studio-desk {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  display: grid;
+  grid-template-columns: clamp(218px, 19.5vw, 286px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
+.studio-desk.collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio-desk.collapsed .desk-rail,
+.desk-shade {
+  display: none;
+}
+.desk-rail,
+.desk-view,
+.desk-entries,
+.desk-head,
+.desk-title,
+.rail-info,
+.desk-view .rv-grid,
+.desk-view .rv-screen,
+.desk-view .rv-panel,
+.desk-view .watch,
+.desk-view .rv-picture,
+.desk-view .rv-discussion,
+.desk-records {
+  min-width: 0;
+  min-height: 0;
+}
+.desk-rail {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: white;
+}
+.rail-top,
+.desk-title,
+.desk-sub,
+.desk-foot,
+.desk-step,
+.desk-cloud,
+.rail-meta,
+.rail-meta small,
+.desk-step button,
+.desk-tabs,
+.desk-tabs button,
+.rv-by b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.rail-top {
+  padding: 14px 16px 9px;
+  font-size: 16px;
+}
+.rail-top > svg {
+  color: var(--blue);
+}
+.rail-top button {
+  margin-left: auto;
+}
+.rail-count {
+  padding: 0 17px 13px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.desk-entries,
+.desk-view .rv-discussion,
+.desk-records {
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scrollbar-color: #ccd6e5 transparent;
+}
+.desk-entry {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 48px minmax(0, 1fr);
+  padding: 15px 14px 15px 16px;
+  gap: 12px;
+  text-align: left;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.desk-entry:hover {
+  background: var(--soft);
+}
+.desk-entry.current {
+  background: var(--pale);
+  box-shadow: inset 3px 0 var(--blue);
+}
+.desk-entry img,
+.rail-empty {
+  width: 100%;
+  aspect-ratio: 9/16;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.rail-empty {
+  display: grid;
+  place-items: center;
+  background: #25344d;
+  color: white;
+}
+.rail-info {
+  display: grid;
+  gap: 6px;
+}
+.rail-info strong {
+  font-size: 13px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.rail-meta {
+  justify-content: space-between;
+}
+.rail-meta small {
+  font-size: 12px;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.desk-state {
+  color: #9c5303;
+  background: #fff1db;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 20px;
+  border-radius: 5px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.desk-state.rough {
+  color: #1a5ad8;
+  background: #e3edff;
+}
+.studio-desk:not(.collapsed) .desk-toggle {
+  display: none;
+}
+.desk-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.desk-view .rv-grid {
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr) clamp(348px, 28.5vw, 408px);
+  gap: 0;
+  align-items: stretch;
+}
+.desk-view .rv-screen,
+.desk-view .rv-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  position: static;
+  align-self: stretch;
+}
+.desk-view .rv-screen {
+  padding: 0 19px;
+  background: #f8fafd;
+}
+.desk-head {
+  padding: 16px 0 12px;
+  flex: none;
+}
+.desk-title {
+  gap: 10px;
+}
+.desk-title h2 {
+  font-size: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.desk-back {
+  color: var(--sub);
+  white-space: nowrap;
+  flex-shrink: 0;
+  border-right: 1px solid #d7dfec;
+  padding-right: 12px;
+  font-size: 13px;
+}
+.desk-sub {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 12px;
+  margin: 6px 0 10px;
+}
+.desk-sub small {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.desk-sub button.btn,
+.desk-sub button.link3 {
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-size: 12px;
+}
+.desk-head .versions {
+  max-height: 72px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.desk-head .versions button {
+  padding: 4px 11px;
+  border-radius: 16px;
+  background: white;
+  font-size: 12px;
+}
+.desk-head .versions button.active {
+  border-color: #bbd0fd;
+  color: #174fc0;
+  background: #e5eeff;
+  font-weight: 600;
+}
+.desk-view .watch,
+.desk-view .rv-attach {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+}
+.desk-view .rv-attach {
+  background: #172236;
+  color: white;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  border-radius: 12px;
+  text-align: center;
+  padding: 18px;
+}
+.desk-view .rv-attach :is(label, a) {
+  color: #b5d3ff;
+  font-size: 14px;
+}
+.desk-view .rv-attach small {
+  color: #c2cdde;
+}
+.desk-view .rv-picture {
+  flex: 1;
+  overflow: hidden;
+  isolation: isolate;
+  background: radial-gradient(ellipse, #485466, #1a2233 80%);
+}
+.rv-ambient {
+  position: absolute;
+  width: 115%;
+  height: 115%;
+  object-fit: cover;
+  filter: blur(35px) brightness(0.54) saturate(0.7);
+  pointer-events: none;
+}
+.rv-picture {
+  overflow: hidden;
+}
+.rv-picture video {
+  position: relative;
+}
+.studio-desk .rv-screen .rv-picture video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
+.desk-view .rv-player {
+  padding: 10px 14px 9px;
+  background: #131b29;
+  flex: none;
+}
+.desk-view .rv-controls {
+  margin-top: 6px;
+}
+.desk-view .rv-controls select {
+  font-size: 12px;
+  min-height: 26px;
+  padding: 4px 6px;
+  color: white;
+  border: 0;
+  background: #263349;
+}
+.desk-view .rv-seek.strip {
+  height: 36px;
+}
+.rv-seek.strip img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  opacity: 0.72;
+  object-fit: fill;
+  pointer-events: none;
+}
+.rv .rv-seek.strip input[type='range'] {
+  z-index: 1;
+  height: 100%;
+  background: transparent !important;
+  outline-offset: 2px;
+}
+.rv .rv-seek.strip input::-webkit-slider-thumb {
+  height: 38px;
+  width: 3px;
+  border-radius: 2px;
+  box-shadow: 0 0 4px #112033;
+}
+.rv .rv-seek button {
+  z-index: 2;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+.rv .rv-seek button:before {
+  width: 9px;
+  height: 15px;
+  border: 2px solid white;
+  border-radius: 5px;
+  background: #347fff;
+  box-shadow: 0 1px 6px #09182ad1;
+}
+.rv .rv-seek button.resolved:before {
+  background: #12b786;
+}
+.rv .rv-seek button:is(:hover, .selected):before {
+  box-shadow: 0 0 0 3px #90bbffc7;
+}
+.desk-foot {
+  flex: none;
+  min-height: 54px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 0;
+}
+.desk-cloud {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.desk-step,
+.desk-cloud,
+.desk-cloud .link3,
+.desk-step button {
+  font-size: 12px;
+  gap: 5px;
+}
+.desk-step button {
+  min-height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 3px 7px;
+  background: white;
+}
+.desk-step button:hover {
+  color: var(--blue);
+}
+.desk-view .rv-panel {
+  border-left: 1px solid var(--line);
+  background: white;
+  padding: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.desk-tabs {
+  gap: 22px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.desk-tabs button {
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 17px 2px 15px;
+  color: var(--muted);
+}
+.desk-tabs button[aria-pressed='true'] {
+  color: var(--blue);
+  border-color: var(--blue);
+}
+.desk-view .rv-discussion,
+.desk-records {
+  padding: 14px 16px;
+  flex: 1 0 85px;
+}
+.desk-view .rv-discussion {
+  display: flex;
+  flex-direction: column;
+}
+.desk-view .rv-discussion > * {
+  flex-shrink: 0;
+}
+.desk-records {
+  align-content: start;
+}
+.desk-view .rv-discussion:has(.desk-deliver) .rv-empty {
+  flex: none;
+}
+.desk-deliver,
+.desk-view .compare {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 11px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.desk-deliver .notice {
+  margin: 10px 0;
+}
+.desk-view .rv-list {
+  display: block;
+  max-height: none;
+  overflow: visible;
+  scrollbar-gutter: auto;
+}
+.rv-empty {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  color: #8d9fba;
+  padding: 12px 0;
+}
+.desk-view .rv-note {
+  display: block;
+  position: relative;
+  padding: 14px 10px;
+  margin: 0 -3px 4px;
+  border-bottom: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0;
+}
+.desk-view .rv-note.selected {
+  border-radius: 9px;
+  border-color: transparent;
+}
+.rv-by b {
+  font-weight: 600;
+  font-size: 13px;
+}
+.rv-by .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  font-style: normal;
+}
+.desk-view .rv-by {
+  padding-left: 0;
+  justify-content: flex-start;
+  margin-bottom: 8px;
+  padding-right: 84px;
+  gap: 5px;
+}
+.desk-view .rv-by small {
+  font-size: 11px;
+}
+.rv-by em {
+  color: #31538c;
+  font-style: normal;
+  font-size: 12px;
+  margin-right: 5px;
+}
+.desk-view .rv-note > .rv-pin {
+  position: absolute;
+  top: 12px;
+  right: 8px;
+  font-size: 12px;
+}
+.desk-view .rv-note p {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.rv .rv-note .withdraw {
+  color: #687991;
+  background: transparent;
+  font-size: 11px;
+  padding: 4px 0 0;
+}
+.rv .rv-note .withdraw:hover {
+  color: var(--red);
+}
+.desk-view .rv-compose {
+  margin: 9px 16px 12px;
+  background: white;
+  padding: 10px 11px;
+  flex: none;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.desk-view .rv-label {
+  margin: 0;
+  gap: 3px;
+}
+.desk-view .rv-cloud {
+  width: 100%;
+}
+.rv-categories {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.rv-categories button {
+  font-size: 12px;
+  border-radius: 16px;
+  padding: 4px 8px;
+  color: var(--sub);
+  background: var(--soft);
+}
+.rv-categories button[aria-pressed='true'] {
+  background: #dfebff;
+  color: #144fca;
+}
+.rv-write {
+  display: flex;
+  align-items: end;
+  gap: 5px;
+  width: 100%;
+}
+.rv .rv-write textarea {
+  min-height: 58px;
+  line-height: 1.6;
+  padding: 5px 2px;
+  border: 0;
+  background: none;
+  resize: vertical;
+  font-size: 14px;
+}
+.rv-write .btn {
+  min-height: 32px;
+  padding: 6px 10px;
+  flex: none;
+}
+.desk-view .rv-panel > .rv-accounts {
+  border-top: 1px solid var(--line);
+  padding: 10px 16px;
+  flex: none;
+  margin: 0;
+  max-height: 29dvh;
+  overflow: auto;
+  background: var(--soft);
+}
+.desk-view .rv-accounts summary {
+  font-size: 12px;
+}
+.desk-view .rv-accounts[open] summary {
+  margin-bottom: 8px;
+}
+.desk-view .rv-accounts .review-flags {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.desk-view .rv-panel > .review-flags {
+  padding: 8px 16px 0;
+  flex: none;
+}
+.desk-view .review-flags button {
+  border-radius: 20px;
+  padding: 4px 11px;
+}
+.desk-view .sticky-actions {
+  position: static;
+  padding: 10px 16px 16px;
+  gap: 10px;
+  flex: none;
+}
+.desk-view .sticky-actions .btn {
+  min-height: 42px;
+  font-size: 14px;
+  flex: 1;
+  padding: 7px 9px;
+}
+.desk-view .sticky-actions .primary {
+  flex: 1.65;
+}
+@media (max-width: 1120px) {
+  .sheet.studio-desk:not(.collapsed) {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+  .desk-entry {
+    padding: 12px 10px;
+    gap: 9px;
+    grid-template-columns: 42px minmax(0, 1fr);
+  }
+  .desk-view .rv-grid {
+    grid-template-columns: minmax(0, 1fr) 330px;
+  }
+  .desk-view .rv-screen {
+    padding: 0 12px;
+  }
+  .desk-title {
+    gap: 7px;
+  }
+  .desk-title h2 {
+    font-size: 16px;
+  }
+  .desk-view .rv-compose {
+    margin: 8px 12px;
+  }
+  .desk-view .rv-categories button {
+    padding: 4px 7px;
+  }
+  .desk-view .rv-controls {
+    gap: 3px;
+  }
+  .desk-view .rv-controls button {
+    flex-shrink: 1;
+  }
+  .desk-view .rv-by small {
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 920px) {
+  .sheet.studio-desk,
+  .sheet.studio-desk:not(.collapsed) {
+    display: block;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-bottom: 85px;
+  }
+  .studio-desk .desk-rail {
+    display: none;
+  }
+  .studio-desk:not(.collapsed) .desk-toggle,
+  .studio-desk .desk-toggle {
+    display: flex;
+    min-height: 25px;
+    width: 26px;
+    height: 26px;
+    flex: none;
+  }
+  .studio-desk.drawer .desk-rail {
+    display: flex;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(82vw, 285px);
+    z-index: 21;
+  }
+  .desk-shade {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: #14213755;
+    z-index: 20;
+  }
+  .studio-desk .desk-view,
+  .desk-view .rv-grid,
+  .desk-view .rv-screen,
+  .desk-view .rv-panel,
+  .desk-view .rv-discussion {
+    height: auto;
+    overflow: visible;
+    display: block;
+  }
+  .desk-view .rv-grid {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  .desk-view .rv-panel {
+    border: 0;
+    display: flex;
+    flex: 1;
+  }
+  .desk-view .rv-discussion,
+  .desk-records {
+    flex: 1 0 auto;
+    padding: 6px 12px;
+    min-height: 54px;
+    overflow: visible;
+  }
+  .desk-view .rv-screen {
+    padding: 0 10px;
+    flex: none;
+  }
+  .desk-head {
+    padding: 8px 0;
+  }
+  .desk-title h2 {
+    font-size: 15px;
+  }
+  .desk-back {
+    padding-right: 5px;
+    gap: 2px;
+  }
+  .desk-state {
+    padding: 1px 5px;
+    font-size: 11px;
+  }
+  .desk-sub {
+    margin: 3px 0 7px;
+  }
+  .desk-sub small,
+  .desk-sub button.link3 {
+    font-size: 11px;
+  }
+  .desk-head .versions button {
+    padding: 3px 10px;
+    font-size: 11px;
+  }
+  .desk-view .watch:not(:fullscreen),
+  .desk-view .rv-attach {
+    height: 41dvh;
+    min-height: 245px;
+    max-height: 480px;
+  }
+  .desk-view .rv-player {
+    padding: 5px 10px;
+  }
+  .desk-view .rv-seek.strip {
+    height: 23px;
+  }
+  .rv .rv-seek.strip input::-webkit-slider-thumb {
+    height: 25px;
+  }
+  .desk-view .rv-controls {
+    margin-top: 1px;
+  }
+  .desk-view .rv-controls select {
+    width: 54px;
+    padding: 4px 1px;
+    font-size: 11px;
+  }
+  .desk-foot {
+    min-height: 37px;
+    padding: 4px 0;
+  }
+  .desk-cloud,
+  .desk-step,
+  .desk-step button,
+  .desk-cloud .link3,
+  .desk-step small,
+  .desk-cloud small {
+    font-size: 11px;
+    gap: 3px;
+  }
+  .desk-step button {
+    padding: 2px 3px;
+  }
+  .desk-tabs button {
+    padding: 11px 0;
+    font-size: 13px;
+  }
+  .desk-view .rv-note {
+    padding: 9px;
+    margin-bottom: 0;
+  }
+  .desk-view .rv-note > .rv-pin {
+    top: 9px;
+  }
+  .desk-view .rv-by {
+    margin-bottom: 4px;
+  }
+  .desk-view .rv-compose {
+    margin: 5px 10px 9px;
+    padding: 8px;
+    gap: 4px;
+  }
+  .desk-view .rv-write textarea {
+    min-height: 45px;
+    padding: 1px;
+  }
+  .desk-view .rv-panel > .rv-accounts {
+    padding: 8px 12px;
+    max-height: none;
+  }
+  .desk-view .rv-panel > .review-flags {
+    padding: 6px 12px;
+  }
+  .studio-desk .rv .sticky-actions {
+    position: sticky;
+    bottom: 0;
+    padding: 9px 12px calc(9px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    z-index: 5;
+    box-shadow: 0 -3px 10px #12284506;
+  }
+  .desk-view .sticky-actions .btn {
+    font-size: 13px;
+    min-height: 40px;
+  }
+  .desk-view .rv-empty {
+    padding: 10px 0;
+    display: flex;
+    justify-content: center;
+  }
+  .desk-view .rv-empty svg {
+    width: 18px;
+  }
+  .desk-view .rv-info {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+}
+@media (max-width: 370px) {
+  .desk-sub small {
+    font-size: 10px;
+  }
+  .desk-view .rv-categories button {
+    font-size: 11px;
+    padding: 5px 6px;
+  }
+  .desk-step button svg,
+  .desk-cloud > svg {
+    display: none;
+  }
+  .desk-view .rv-controls span i {
+    display: none;
+  }
+  .desk-view .rv-controls {
+    gap: 2px;
+  }
+  .desk-view .rv-controls button {
+    width: 25px;
+  }
+  .desk-view .rv-by {
+    padding-right: 77px;
+  }
+  .desk-view .rv-note > .rv-pin {
+    font-size: 11px;
+  }
+  .desk-view .sticky-actions .btn {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+}
+
+.desk-view .rv .rv-controls select,
+.desk-view .rv-controls select {
+  color-scheme: dark;
+}
+.desk-view .rv-seek.strip img {
+  object-fit: fill;
+  object-position: left;
+}
+.desk-view .rv-seek.strip {
+  isolation: isolate;
+}
+.desk-view .rv-seek.strip .strip-frames {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 5px;
+}
+.desk-view .rv-seek.strip .strip-frames img {
+  width: var(--strip-width, 100%);
+  max-width: none;
+}
+.desk-view .rv-seek.strip input:focus-visible {
+  outline: 2px solid #bfd6ff;
+}
+.desk-view .desk-title h2 {
+  min-width: 0;
+}
+.desk-view .rv-panel:has(.desk-records) {
+  min-height: 0;
+}
+.desk-view .rv-note .resolve input:not([type='checkbox']) {
+  min-width: 64px;
+}
+.desk-view .rv-panel .rv-cloud input:not([type='checkbox']) {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.desk-view .rv-cloud small {
+  font-size: 11px;
+}
+.desk-head .versions button {
+  flex: none;
+}
+.desk-view .rv-discussion .rv-info {
+  margin-bottom: 6px;
+}
+.desk-view .rv-screen > small {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  .board .stats,
+  .board .workload {
+    display: flex;
+    gap: 5px;
+    margin: 0 0 12px;
+  }
+  .board .stats button,
+  .board .workload button {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+  .board .stats b {
+    font-size: 12px;
+    margin-left: 2px;
+  }
+  .desk-view .rv-screen .watch .btn {
+    padding: 5px 7px;
+    min-height: 30px;
+    right: 8px;
+    top: 8px;
+    font-size: 11px;
+  }
+  .desk-view .rv-screen .watch .btn svg {
+    width: 14px;
+  }
+}
+
+@media (max-width: 480px) {
+  .desk-title .desk-back {
+    font-size: 11px;
+  }
+  .desk-title .desk-back svg {
+    width: 13px;
+  }
+}

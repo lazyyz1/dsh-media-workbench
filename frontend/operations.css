@@ -1,0 +1,268 @@
+.haitun-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 8px;
+  padding: 9px 13px;
+  color: #1759cb;
+  background: #eaf2ff;
+  white-space: nowrap;
+  text-decoration: none;
+  font-weight: 650;
+}
+.haitun-entry:hover {
+  background: #d8e8ff;
+}
+.ops-actions,
+.content-strip,
+.capture-hint {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ops-actions {
+  flex-wrap: wrap;
+}
+.capture-hint {
+  padding: 14px 18px;
+  width: 100%;
+  border: 1px dashed #afc5e0;
+  border-radius: 12px;
+  background: #fbfdff;
+  text-align: left;
+  color: #295fb5;
+}
+.capture-hint:hover {
+  background: #eff6ff;
+  border-color: #4583d2;
+}
+.capture-hint span {
+  flex: 1;
+  line-height: 1.7;
+}
+.capture-hint small {
+  display: block;
+  color: #607492;
+  font-size: 12px;
+}
+.natural .capture-hint {
+  color: #047964;
+  border-color: #a2cfc5;
+  background: #fbfffe;
+}
+.content-strip {
+  flex-wrap: wrap;
+  padding: 12px;
+  background: #f3f7fd;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.capture-list {
+  font-size: 13px;
+  color: #566982;
+  padding: 14px 18px;
+  background: white;
+  border: 1px solid #dde6f1;
+  border-radius: 12px;
+}
+.capture-list summary {
+  cursor: pointer;
+}
+.library-body {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.library-body .kb-post h3 {
+  font-size: 16px;
+  margin: 9px 0;
+}
+.library-body .kb-post b {
+  font-size: 14px;
+  line-height: 1.65;
+}
+.kb-filter input {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.kb-filter select {
+  flex-shrink: 0;
+}
+.j-main .p-foot {
+  line-height: 1.6;
+}
+.judgement-actions small {
+  color: #52746a;
+}
+.fill .modes {
+  margin: 0;
+  align-self: start;
+}
+.fill .modes button {
+  white-space: normal;
+}
+.natural .focusmode > .btn.primary {
+  background: #078069;
+  border-color: #078069;
+  color: white;
+}
+.goal-review .focusmode {
+  flex-wrap: wrap;
+}
+.goal-review .focusmode .btn {
+  white-space: nowrap;
+}
+@media (max-width: 1050px) {
+  .head-meta .about-data {
+    font-size: 0;
+    gap: 0;
+  }
+  .head-meta {
+    gap: 8px;
+  }
+  .head {
+    column-gap: 15px;
+  }
+}
+@media (max-width: 780px) {
+  .head .haitun-entry {
+    padding: 7px;
+    font-size: 12px;
+  }
+  .head-meta .about-data {
+    display: none;
+  }
+  .ops-actions {
+    gap: 7px;
+  }
+  .ops-actions .btn {
+    padding: 8px 10px;
+  }
+  .j-main .capture-hint {
+    padding: 11px 13px;
+  }
+  .j-main .focusmode {
+    gap: 8px;
+  }
+  .content-strip {
+    gap: 8px;
+  }
+}
+@media (max-width: 480px) {
+  .head .haitun-entry svg,
+  .head .to-studio svg {
+    display: none;
+  }
+  .head .head-meta {
+    gap: 6px;
+  }
+  .head .to-studio {
+    padding: 6px;
+    font-size: 12px;
+  }
+  .head .head-meta .haitun-entry {
+    padding: 6px;
+  }
+  .head {
+    column-gap: 5px;
+  }
+  .goal-review .focusmode .btn {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+  .head .logo {
+    font-size: 15px;
+  }
+  .pageheading {
+    flex-wrap: wrap;
+  }
+  .ops-actions {
+    margin-top: 6px;
+  }
+}
+
+.captures {
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: white;
+  border: 1px solid #d3e3fa;
+  border-radius: 12px;
+  font-size: 14px;
+}
+.captures summary {
+  cursor: pointer;
+  color: #164a9a;
+  font-weight: 600;
+}
+.captures small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.captures button {
+  display: flex;
+  width: 100%;
+  gap: 14px;
+  text-align: left;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid #edf0f7;
+  margin-top: 8px;
+}
+.captures button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1000px) {
+  .head-meta .about-data {
+    display: none;
+  }
+  .head-meta .head-book svg {
+    display: none;
+  }
+}
+@media (max-width: 530px) {
+  .head-meta .head-book {
+    font-size: 12px;
+    padding: 0;
+  }
+  .head-meta .to-studio {
+    padding: 4px 2px;
+  }
+  .captures button small {
+    display: none;
+  }
+}
+@media (max-width: 405px) {
+  .head-meta .head-book {
+    font-size: 0;
+    gap: 0;
+  }
+  .head-meta .head-book svg {
+    display: block;
+  }
+  .head-meta {
+    gap: 4px;
+  }
+}
+
+.library-body .kb-filter {
+  padding: 0 15px 12px;
+}
+.library-body .smallproof span {
+  display: inline-block;
+  color: #637893;
+}
+.prior-case {
+  font-size: 13px;
+  color: #335276;
+  line-height: 1.65;
+  margin-top: 12px;
+}
+.prior-case summary {
+  cursor: pointer;
+}

@@ -1,0 +1,10 @@
+{
+  "name": "media-local-ocr",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "esearch-ocr": "8.5.2",
+    "@gutenye/ocr-models": "1.4.2",
+    "onnxruntime-web": "1.17.3"
+  }
+}
