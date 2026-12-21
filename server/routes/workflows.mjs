@@ -1,3 +1,5 @@
+import * as desk from '../services/workbench.mjs'
+import * as rules from '../services/rules.mjs'
 import { identifier,sha256 } from '../../shared/contracts/office-identity-v1.mjs'
 import { requireAuthorized,localSession } from '../auth/authorization.mjs'
 import { deny,ServiceError } from '../auth/office-verifier.mjs'
@@ -18,6 +20,11 @@ const cut = v+'/cuts/:cutVersionId'
 const uploads = '/uploads/sessions'
 const session = uploads+'/:sessionId'
 const routes = [
+  ['GET','/videos','video.list',desk.list],
+  ['GET',v+'/detail','video.read',desk.detail],
+  ['GET','/imports/ad-candidates','funds.read',ads.candidates],
+  ['GET','/rules/center','rules.read',rules.center],
+  ['POST','/rules/:ruleKind/refresh','rules.refresh'],
   ['POST','/projects/:projectId/ai-budget','ai.budget',setProjectBudget],
   ['GET','/projects/:projectId/ai-budget/:businessLine/:accountId/:budgetMonth','ai.budget.read',getProjectBudget],
   ['POST',cut+'/ai-jobs','ai.approve',approvePipeline],
@@ -130,7 +137,12 @@ export async function workflow(env,route,readBytes) {
   const { req,db,officeOrigin,authorityClient } = env
   const { action,method,params } = route
   const actor = localSession(req,db)
-  check(!req.url.includes('?'),'INVALID_SCOPE')
+  if (action==='video.list' && req.url.includes('?')) {
+    const query = new URLSearchParams(req.url.slice(req.url.indexOf('?')+1))
+    const id = query.get('destinationId')
+    check(query.size===1 && Object.hasOwn(rules.labels,id),'INVALID_SCOPE')
+    params.destinationId = id
+  } else check(!req.url.includes('?'),'INVALID_SCOPE')
   if (action==='playback.stream') {
     await env.playback.stream(env,params.handle)
     return
@@ -154,7 +166,9 @@ export async function workflow(env,route,readBytes) {
     body:await uploadWorkflow(env,route,actor,{ key,digest:sha256(raw),body }) }
   if (action==='playback.issue') return { status:200,body:await env.playback.issue(env,params,body,key) }
   // All office and other asynchronous work ends before taking a SQLite write lock.
-  await requireAuthorized(req,{ db,action,sensitive:true,authorityClient })
+  const refresh = action==='rules.refresh'
+  await requireAuthorized(req,{ db,action:refresh ? rules.refreshAction(params.ruleKind) : action,sensitive:true,authorityClient })
+  if (refresh) return {status:200,body:await rules.refresh(env,params,key,body)}
   if (action==='handoff.batch') return batch(env,route,key,body)
   if (action==='funds.write') env.rows = prepareImport(body)
   if (['manuscript.write','remake.spawn'].includes(action)) env.manuscript = cards.parseManuscript(body.contentMarkdown)

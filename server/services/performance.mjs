@@ -73,7 +73,8 @@ export function importCandidates(ctx) {
 function financial(ctx,snapshot) {
   const rows = ctx.db.prepare(`SELECT * FROM financial_metrics WHERE tenant_id=? AND snapshot_id=?`)
     .all(ctx.tenant,snapshot.snapshot_id)
-  conflict(rows.length<=1 && rows.every(r => r.video_id===snapshot.video_id && r.staging_status===snapshot.staging_status),
+  conflict(rows.length<=1 && rows.every(r => r.video_id===snapshot.video_id && r.staging_status===snapshot.staging_status &&
+    r.account_id===snapshot.account_id && r.platform===snapshot.platform && r.plan_id===snapshot.plan_id),
     'LEDGER_MISMATCH')
   return rows[0]
 }
@@ -136,6 +137,36 @@ function decide(ctx,{ snapshotId },b,confirm) {
 }
 export const confirm = (ctx,p,b) => decide(ctx,p,b,true)
 export const reject = (ctx,p,b) => decide(ctx,p,b,false)
+
+export function candidates(ctx) {
+  const { db,tenant,actor } = ctx
+  allowed(objectPolicy(db,actor,{scope:'center'}).canViewFunds)
+  const rows = db.prepare(`SELECT p.* FROM performance_snapshots p JOIN media_platform_accounts a
+    USING(tenant_id,account_id,platform) WHERE tenant_id=? AND staging_status IN ('candidate','conflict_halted','confirmed')
+    ORDER BY p.created_at DESC,p.rowid DESC`).all(tenant)
+  const snapshots = []
+  for (const row of rows) {
+    let target
+    if (row.video_id===null) {
+      const grant = db.prepare(`SELECT status FROM media_audit_events WHERE tenant_id=? AND audit_id=?
+        AND action='funds.scope' AND object_id=?`).get(tenant,scopeId(row.snapshot_id),row.snapshot_id)
+      if (!grant) continue
+      const scope = JSON.parse(grant.status)
+      if (scope.platform!==row.platform || scope.accountId!==row.account_id) continue
+      target = { scope:'project',projectId:scope.projectId,businessLine:scope.businessLine,
+        platform:row.platform,accountId:row.account_id }
+    } else target = accountTarget(ctx,row.video_id,row.platform,row.account_id)
+    const policy = objectPolicy(db,actor,target)
+    if (!policy.canViewFunds) continue
+    const money = financial(ctx,row)
+    snapshots.push({ ...project(row,[...identity,...activity,'sourceKind','sourceAssetId']),
+      projectId:policy.projectId ?? target.projectId,businessLine:policy.businessLine ?? target.businessLine,
+      financial:money ? { ...project(money,funds),direction:money.direction,metricId:money.metric_id } : null,
+      allowedActions:row.staging_status==='candidate' && policy.allowedActions.includes('funds.confirm') ?
+        ['funds.confirm','funds.reject'] : [] })
+  }
+  return {snapshots}
+}
 
 export function performance(ctx,{ videoId }) {
   const card = video(ctx,videoId)

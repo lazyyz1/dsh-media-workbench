@@ -131,6 +131,20 @@ export function objectPolicy(db, actor, target) {
       || !versions(actor).slice(2).every(Number.isSafeInteger) || !target
       || target.tenantId !== undefined && target.tenantId !== actor.tenantId) return empty()
   const now = Date.now()
+  // Shell access only needs the verified member. Business scopes are checked separately.
+  if (target.scope==='web') {
+    const live = db.prepare(`SELECT 1 FROM media_principals WHERE tenant_id=? AND person_id=? AND employment_epoch=?
+      AND grant_version=? AND authz_version=? AND employment_status='active'
+      AND EXISTS(SELECT 1 FROM json_each(plugin_roles) WHERE value='member')`).get(...versions(actor))
+    return { ...empty(),allowedActions:live ? ['web.read'] : [] }
+  }
+  if (target.scope==='center') {
+    const grants = liveGrants(db,actor,null,now)
+    const allowedActions = grants.length ? ['rules.read'] : []
+    if (grants.some(g => g.video_id===null && ['boss','admin'].includes(g.role)))
+      allowedActions.push('rules.08.refresh','rules.09.refresh')
+    return { ...summarize(grants),allowedActions }
+  }
   if (target.scope==='project' && target.videoId===undefined) return projectPolicy(db,actor,target,now)
   if (!identifier(target.videoId)) return empty()
   const key = [actor.tenantId,target.videoId]

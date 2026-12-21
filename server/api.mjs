@@ -1,3 +1,4 @@
+import { webAsset,serveAsset } from './web-assets.mjs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
@@ -118,7 +119,8 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
           mode, capabilities })
       }
       const internal = /^\/internal\/media\/v1(?:\/|$)/.test(path)
-      if (!internal && !/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(404, { error: 'not_found' })
+      const file = method==='GET' && webAsset(path)
+      if (!file && !internal && !/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(404, { error: 'not_found' })
       if (!db || !verifier || !ready()) deny()
       rejectSpoofed(req.headers)
       if (internal) {
@@ -128,9 +130,15 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         return send(200, handler({ method, path, jws, rawBody: await readBytes(req) }, { db, verifier }))
       }
       if (req.headers['x-office-assertion']) deny()
+      if (file) {
+        const actor = localSession(req,db)
+        if (!objectPolicy(db,actor,{ scope:'web' }).allowedActions.includes('web.read')) deny(403,'FORBIDDEN')
+        return serveAsset(res,file)
+      }
       const route = matchWorkflow(method,path)
       if (route) {
         const result = await workflow({ req,res,db,storage,playback,officeOrigin,authorityClient,
+          ruleReader:capabilities.feishu ? dependencies.ruleReader : undefined,
           videoPrefix:dependencies.videoPrefix==='TEST-' ? 'TEST-' : '',
           credentialKeys:dependencies.credentialKeys,credentialKeyVersion:dependencies.credentialKeyVersion },route,readBytes)
         if (result) send(result.status,result.body)

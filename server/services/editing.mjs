@@ -84,6 +84,16 @@ export function finalize(ctx,{ videoId },b) {
     cutNo:cut.cut_no,version:cut.version+1,videoVersion:bump(ctx,videoId) })
 }
 
+// Evidence IDs cross the text privacy filter. Avoid accidental phone-shaped
+// digit runs (including across UUID separators) without relaxing that filter.
+export function transcriptIdForEvidence(next=randomUUID) {
+  for (let attempt=0;attempt<8;attempt++) {
+    const id = next()
+    if (!/\d{10}/.test(id.replaceAll('-',''))) return id
+  }
+  throw new Error('TRANSCRIPT_ID_UNAVAILABLE')
+}
+
 export function uploadTranscript(ctx,p,b) {
   shape(b,['format','content','version'])
   permit(ctx,p,'transcript.upload')
@@ -92,7 +102,7 @@ export function uploadTranscript(ctx,p,b) {
   const { db,tenant,now,transcript:t } = ctx
   const { videoId,cutVersionId } = p
   raw(ctx,videoId,evidence(ctx,'cut.reserve',cutVersionId)?.rawVersion)
-  const transcriptId = randomUUID()
+  const transcriptId = transcriptIdForEvidence()
   db.prepare(`UPDATE transcript_assets SET is_active=0 WHERE tenant_id=? AND video_id=? AND cut_version_id=?
     AND is_active=1`).run(tenant,videoId,cutVersionId)
   db.prepare(`INSERT INTO transcript_assets(tenant_id,transcript_id,video_id,cut_version_id,source,format,

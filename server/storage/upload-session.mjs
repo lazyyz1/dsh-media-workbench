@@ -238,12 +238,20 @@ async function abort(ctx,b) {
   })
 }
 
-function progress(ctx) {
+async function progress(ctx) {
   const row = current(ctx,['initiated','uploading','completing','completed'])
+  const parts = open.includes(row.status) ? await listAllParts(ctx.storage,reference(row)) : JSON.parse(row.uploaded_parts_json)
+  current(ctx,[row.status])
+  const uploadedParts = parts.map(p => p.partNumber)
+  conflict(new Set(uploadedParts).size===parts.length && parts.every(p => Number.isInteger(p.partNumber) &&
+    p.partNumber>=1 && p.partNumber<=row.expected_part_count && p.sizeBytes===partLength(row,p.partNumber) &&
+    validEtag(p.etag)),'INVALID_PARTS')
   const job = ctx.db.prepare(`SELECT worker_job_id,status FROM worker_jobs WHERE tenant_id=? AND
     person_id=? AND idempotency_key=?`).get(ctx.tenant,ctx.person,ctx.sessionId)
   const assets = job?.status==='succeeded' ? evidence(ctx,'media.verified',job.worker_job_id) : undefined
-  return { sessionId:ctx.sessionId,sessionVersion:row.session_version,status:row.status,jobStatus:job?.status,...assets }
+  return { sessionId:ctx.sessionId,sessionVersion:row.session_version,videoId:row.video_id,
+    cutVersionId:row.cut_version_id,expectedSizeBytes:row.expected_size_bytes,partSizeBytes:row.part_size_bytes,
+    expectedPartCount:row.expected_part_count,uploadedParts,expiresAt:row.expires_at,status:row.status,jobStatus:job?.status,...assets }
 }
 
 export async function uploadWorkflow(env,route,actor,{ key,digest,body,readBytes }) {
@@ -258,7 +266,7 @@ export async function uploadWorkflow(env,route,actor,{ key,digest,body,readBytes
     if (ctx.sessionId) owner(ctx)
     await authorize(ctx)
     if (action==='upload.put') return await receivePart(ctx,params,readBytes)
-    if (action==='upload.progress') return progress(ctx)
+    if (action==='upload.progress') return await progress(ctx)
     if (action==='upload.initiate') return await initiate(ctx,body)
     const prior = replay(ctx)
     if (prior && action!=='upload.parts') {

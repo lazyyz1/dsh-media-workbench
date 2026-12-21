@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="csrf-token" content="__MEDIA_CSRF_TOKEN__">
+  <title>新媒体工作台 · 鑫世界</title>
+  <link rel="stylesheet" href="/media/assets/styles.css">
+  <script type="module" src="/media/assets/app.mjs"></script>
+</head>
+<body>
+  <header><div class="bar">
+    <a class="brand" href="/media">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#096454"/>
+        <path d="M8 9h7M8 13v10h6m4-14h6v10m-7 4h7" stroke="white" stroke-width="2.1" fill="none"/>
+        <path d="M14 12l6 4-6 4z" fill="white"/>
+      </svg>鑫世界<span>新媒体工作台</span>
+    </a>
+    <nav aria-label="工作区"></nav>
+    <button id="refresh" type="button">刷新数据</button>
+  </div></header>
+  <div class="shell">
+    <div id="notice" role="status" aria-live="polite">正在验证办公会话…</div>
+    <main></main>
+  </div>
+</body>
+</html>

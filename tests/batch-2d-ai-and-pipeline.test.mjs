@@ -109,6 +109,7 @@ test('两条独立 SQLite 连接在相同余额上并发抢占，唯一成功',a
       finally { db.close() }
     })`
   const workers = ids.map(id => new Worker(new URL('data:text/javascript,'+encodeURIComponent(program)),{ workerData:{ file,id } }))
+  t.after(() => Promise.all(workers.map(w => w.terminate())))
   await Promise.all(workers.map(w => once(w,'message')))
   const responses = workers.map(w => once(w,'message'))
   for (const w of workers) w.postMessage('start')
