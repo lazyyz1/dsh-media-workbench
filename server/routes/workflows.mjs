@@ -168,6 +168,7 @@ export async function workflow(env,route,readBytes) {
   // All office and other asynchronous work ends before taking a SQLite write lock.
   const refresh = action==='rules.refresh'
   await requireAuthorized(req,{ db,action:refresh ? rules.refreshAction(params.ruleKind) : action,sensitive:true,authorityClient })
+  env.requireWritable?.()
   if (refresh) return {status:200,body:await rules.refresh(env,params,key,body)}
   if (action==='handoff.batch') return batch(env,route,key,body)
   if (action==='funds.write') env.rows = prepareImport(body)

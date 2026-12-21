@@ -223,6 +223,7 @@ async function confirm(ctx,row,objectVersionId) {
   return transaction(db,() => {
     current(ctx,['completing'])
     conflict(terminal(db,row,'completed',Date.now()))
+    ctx.requireWritable?.()
     return enqueue(ctx,row,head)
   })
 }
@@ -265,6 +266,7 @@ export async function uploadWorkflow(env,route,actor,{ key,digest,body,readBytes
   try {
     if (ctx.sessionId) owner(ctx)
     await authorize(ctx)
+    if (action!=='upload.progress') ctx.requireWritable?.()
     if (action==='upload.put') return await receivePart(ctx,params,readBytes)
     if (action==='upload.progress') return await progress(ctx)
     if (action==='upload.initiate') return await initiate(ctx,body)

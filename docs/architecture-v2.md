@@ -273,3 +273,13 @@ APPROVED → BUDGET_RESERVED → SUBMIT_INTENT_RECORDED
 - Node 24 执行 `npm.cmd run check` 与 `npm.cmd test`。需要本机 FFmpeg、ffprobe 及支持 H.264 的 Chromium 浏览器，可用 MEDIA_TEST_BROWSER 指定 Chrome 或 Edge 路径。测试使用一次性用户目录、回环测试桥、隔离 SQLite 与本机合成素材。浏览器验证 1280 和 375 像素布局、交互、实际解码与无权角色的网络请求。
 - 办公仓设置 MEDIA_TEST_ROOT 指向本仓，运行 `node --test tests/office-media-joint.mjs`。该套件另行使用真实办公 Core、网关、媒体 API 与单次 Worker，身份供应商为离线夹具。网关和浏览器分别验证，不要求公网、真实凭据、正式飞书目录或生产开关。
 - 上线前仍需验证实际 Caddy 环境、云端对象存储、弱网下 1 GB 源片续传、飞书 iOS 和 Android 真机 Range、长时播放及前后台切换、真实授权目标 ACL 与飞书只读同步。未单独授权时不执行正式写档、付费任务和生产发布。
+
+## Batch 4 · 腾讯云同机隔离与恢复
+
+- API、Worker、在线备份使用独立于销售的账号、库、目录与分角色配置，共用 `dsh-media.slice` 资源上限。入口仍经办公 external-web，生产入口和外部服务默认关闭。host 预检先确认运行身份对销售目录没有读取或遍历权，单元另加路径屏蔽。Node.js 24 启动不迁移。
+- 仅显式 `MEDIA_ENV=production` 启用严格 `/readyz`。skeleton 一律 503。检查 Schema 3、运行表和标杆保护、状态目录、分区 Ed25519 校验器、API 权威凭据、必需能力及存储适配。队列只报计数。探针不出网，`/healthz` 只反映进程存活。非生产保留原探针契约。
+- `MEDIA_RECOVERY_HOLD=true` 或 stateDir、workRoot 任一处存在 `recovery-hold.json` 时拒绝浏览器写入，保留内部撤权通道。Worker 禁止领新任务，在途任务在检查点复验。生产缺库或 Worker 专属权威凭据时停止消费。已发出的请求仍需按原单查证。
+- UTC+8 的 21:40–22:40 和 03:10–04:30 保护窗阻止重任务，轻查询可继续。04:45 加 10 分钟内随机延迟执行在线备份。先用 SQLite backup 取得一致副本，再导出 COS 元数据清单和经结算审计绑定的非账务结果，复核摘要后原子发布。密钥和 COS 版本化实体分别保全。
+- 隔离恢复校验文件全集、行数、外键、审片双指纹、结果摘要与标杆，列出未知费用和外写。实际启动禁用外部能力的回环 API 和 Worker 证明冻结。人工对账和显式解锁后方可重新灰度。压测区分本机模拟与指定同机探针，均不能替代真机和云服务验收。
+
+发布前核对[候选清单](release-manifest-v2.md)，按[同机 Runbook](runbook-tencent-cloud-cohost.md)执行预检、四阶段灰度、止损与恢复。30 秒回滚与销售零中断需要现场网关适配及连续探针实证。

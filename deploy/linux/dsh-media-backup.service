@@ -1,0 +1,37 @@
+[Unit]
+Description=DSH Media online backup
+RequiresMountsFor=/backup/dsh-media
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=dsh-media
+Group=dsh-media
+WorkingDirectory=/opt/dsh-media-workbench
+Slice=dsh-media.slice
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+InaccessiblePaths=-/etc/dsh-sales -/var/lib/dsh-sales -/backup/dsh-sales
+TasksMax=32
+Nice=15
+IOSchedulingClass=idle
+IOWeight=20
+CPUQuota=50%
+MemoryMax=1G
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateNetwork=true
+InaccessiblePaths=-/etc/dsh-media
+ReadOnlyPaths=/var/cache/dsh-media/work
+# SQLite WAL online backup requires -shm read-mark locking in /var/lib/dsh-media; backup.mjs opens DB readOnly:true.
+ReadWritePaths=/var/lib/dsh-media /backup/dsh-media
+EnvironmentFile=/etc/dsh-media/backup.env
+ExecStartPre=/bin/sh /opt/dsh-media-workbench/deploy/linux/preflight.sh --role backup
+ExecStart=/bin/sh /opt/dsh-media-workbench/deploy/linux/backup/dsh-media-backup.sh
+TimeoutStartSec=30min

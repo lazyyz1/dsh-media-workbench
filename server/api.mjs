@@ -1,3 +1,4 @@
+import { productionChecks,recoveryHeld } from './readiness.mjs'
 import { webAsset,serveAsset } from './web-assets.mjs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -84,7 +85,14 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const capabilities = Object.fromEntries(['storage', 'asr', 'ai', 'feishu']
     .map(key => [key, config.capabilities?.[key] === true]))
   const { dbPath, stateDir, officeOrigin } = config
-  const storage = dependencies.storage ?? (capabilities.storage ? config.createStorage?.() : undefined)
+  let storage = dependencies.storage
+  if (!storage && capabilities.storage) {
+    try { storage = config.createStorage?.() }
+    catch (error) { if (!config.production) throw error }
+  }
+  function requireWritable() {
+    if (recoveryHeld(config)) deny(503,'RECOVERY_HOLD')
+  }
   const playback = createPlaybackAccess()
   const authorityClient = dependencies.authorityClient ?? config.authorityClient ?? createAuthorityClient(config, 'media-api')
   let db = dependencies.db ?? config.db
@@ -114,6 +122,10 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
     try {
       if (method === 'GET' && (path === '/healthz' || path === '/readyz')) {
         const live = path === '/healthz'
+        if (!live && config.production===true) {
+          const report = productionChecks({ config,mode,db,verifier,capabilities,storage })
+          return send(report.status==='ready' ? 200 : 503,{ service:'media-api',mode,capabilities,...report })
+        }
         const ok = live || ready()
         return send(ok ? 200 : 503, { service: 'media-api', status: live ? 'ok' : ok ? 'ready' : 'unavailable',
           mode, capabilities })
@@ -121,6 +133,8 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       const internal = /^\/internal\/media\/v1(?:\/|$)/.test(path)
       const file = method==='GET' && webAsset(path)
       if (!file && !internal && !/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(404, { error: 'not_found' })
+      // Employment and grant revocations must still reach a frozen service.
+      if (!internal && method!=='GET') requireWritable()
       if (!db || !verifier || !ready()) deny()
       rejectSpoofed(req.headers)
       if (internal) {
@@ -137,7 +151,7 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       }
       const route = matchWorkflow(method,path)
       if (route) {
-        const result = await workflow({ req,res,db,storage,playback,officeOrigin,authorityClient,
+        const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin,authorityClient,
           ruleReader:capabilities.feishu ? dependencies.ruleReader : undefined,
           videoPrefix:dependencies.videoPrefix==='TEST-' ? 'TEST-' : '',
           credentialKeys:dependencies.credentialKeys,credentialKeyVersion:dependencies.credentialKeyVersion },route,readBytes)
@@ -167,6 +181,7 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         if (inspect) return send(200, access)
         return send(200, { videoId: video.video_id, version: video.version, totalPlays: video.total_plays })
       }
+      if (write) requireWritable()
       if (write) return send(202, enqueue(db, req, match[1], raw))
       send(404, { error: 'not_found' })
     } catch (error) {

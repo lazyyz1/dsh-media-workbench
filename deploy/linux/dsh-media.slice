@@ -1,0 +1,9 @@
+[Unit]
+Description=DSH Media aggregate resource ceiling
+
+[Slice]
+CPUQuota=150%
+MemoryHigh=2G
+MemoryMax=3G
+IOWeight=20
+TasksMax=256

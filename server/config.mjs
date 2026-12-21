@@ -30,6 +30,19 @@ export function loadConfig(env = process.env) {
     feishu: configured('FEISHU', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET'),
   })
   const config = { host, port, capabilities }
+  if (env.MEDIA_ENV !== undefined) {
+    if (!['production','development','test'].includes(env.MEDIA_ENV)) throw new Error('Invalid MEDIA_ENV')
+    config.production = env.MEDIA_ENV === 'production'
+  }
+  if (env.MEDIA_REQUIRED_CAPABILITIES !== undefined) {
+    const required = env.MEDIA_REQUIRED_CAPABILITIES.split(',').map(s => s.trim()).filter(Boolean)
+    if (required.some(key => !Object.hasOwn(capabilities,key))) throw new Error('Invalid MEDIA_REQUIRED_CAPABILITIES')
+    config.requiredCapabilities = Object.freeze([...new Set(required)])
+  }
+  if (env.MEDIA_RECOVERY_HOLD !== undefined) {
+    if (!['true','false'].includes(env.MEDIA_RECOVERY_HOLD)) throw new Error('Invalid MEDIA_RECOVERY_HOLD')
+    config.recoveryHold = env.MEDIA_RECOVERY_HOLD === 'true'
+  }
   for (const [name,service,factory] of [['createAI','AI',createDeepSeekClient],['createASR','ASR',createDoubaoAsr]]) {
     if (!capabilities[service.toLowerCase()]) continue
     const isolated = { ['MEDIA_'+service+'_API_KEY']:env['MEDIA_'+service+'_API_KEY'],['MEDIA_'+service+'_ENABLED']:'true' }
@@ -41,7 +54,7 @@ export function loadConfig(env = process.env) {
     Object.defineProperty(config,'createStorage',{ value:() =>
       createTencentCosAdapter({ enabled:true,bucket,region,endpoint,secretId,secretKey }) })
   }
-  for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR',
+  for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR', workRoot: 'WORK_ROOT',
     feishuSpaceId: 'FEISHU_SPACE_ID', feishuParentNodeToken: 'FEISHU_PARENT_NODE_TOKEN',
     apiAuthorityFile: 'API_AUTHORITY_FILE', workerAuthorityFile: 'WORKER_AUTHORITY_FILE',
     authorityUrl: 'AUTHORITY_URL', officeOrigin: 'OFFICE_ORIGIN' })) {

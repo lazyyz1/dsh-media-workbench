@@ -24,8 +24,7 @@ export function inProtectionWindow(action,now,durationMs=workspaceLimits.timeout
     const delta = (start*60000-local+day)%day
     return local>=start*60000 && local<end*60000 || delta<durationMs
   }
-  return action!=='media.backup' && overlaps(21*60+40,22*60+40) ||
-    action!=='media.keyframes' && overlaps(3*60+10,4*60+30)
+  return overlaps(21*60+40,22*60+40) || overlaps(3*60+10,4*60+30)
 }
 
 function freeBytes(root) {

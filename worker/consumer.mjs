@@ -172,9 +172,12 @@ export async function runOnce(options) {
     try { renewLease(db,job,{ leaseMs,clock }) } catch { controller.abort() }
   },Math.max(1,Math.floor(leaseMs/3)))
   async function checkpoint() {
+    if (options.blocked?.()) controller.abort()
     controller.signal.throwIfAborted()
     const action = local(db,job,input,clock())
     if (!await checkAuthority(client,actorOf(job),action)) throw new Error('JOB_FORBIDDEN')
+    if (options.blocked?.()) controller.abort()
+    controller.signal.throwIfAborted()
     local(db,job,input,clock())
   }
   function reserveOutput(slot,sha256) {

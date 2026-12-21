@@ -1,10 +1,31 @@
 import { AuthorityCheckRequestV1, AuthorityCheckResultV1, sha256 } from '../../shared/contracts/office-identity-v1.mjs'
-import { openSync, closeSync, fstatSync, readFileSync, constants } from 'node:fs'
+import { lstatSync, openSync, closeSync, fstatSync, readFileSync, constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { deny } from './office-verifier.mjs'
 import { transaction } from '../db/connection.mjs'
 import { audit } from './session-service.mjs'
 import { navigationPolicy, objectPolicy } from './object-policy.mjs'
+
+function readCredential(file) {
+  if (!lstatSync(file).isFile()) unavailable()
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.nlink !== 1 || info.size > 257 ||
+      process.platform !== 'win32' && ![0o400,0o600].includes(info.mode & 0o7777)) unavailable()
+    const secret = readFileSync(fd,'utf8').trim()
+    if (!/^[A-Za-z0-9_-]{32,256}$/.test(secret)) unavailable()
+    return secret
+  } finally { closeSync(fd) }
+}
+
+export function authorityReady(config,service) {
+  try {
+    if (!createAuthorityClient(config,service) || config.apiAuthorityFile && config.workerAuthorityFile) return false
+    readCredential(service==='media-api' ? config.apiAuthorityFile : config.workerAuthorityFile)
+    return true
+  } catch { return false }
+}
 
 export function createAuthorityClient(config, service) {
   const url = URL.parse(config.authorityUrl)
@@ -15,15 +36,7 @@ export function createAuthorityClient(config, service) {
     || !file || !isAbsolute(file)) return
   return { async checkAuthorization(query, { signal } = {}) {
     const deadline = AbortSignal.timeout(2500)
-    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    let secret
-    try {
-      const info = fstatSync(fd)
-      if (!info.isFile() || info.nlink !== 1 || info.size > 257 ||
-        process.platform !== 'win32' && (info.mode & 0o077)) unavailable()
-      secret = readFileSync(fd, 'utf8').trim()
-    } finally { closeSync(fd) }
-    if (!/^[A-Za-z0-9_-]{32,256}$/.test(secret)) unavailable()
+    const secret = readCredential(file)
     const response = await fetch(url, { method: 'POST', redirect: 'error',
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: { 'content-type': 'application/json', 'x-office-service': service, authorization: 'Bearer ' + secret },
