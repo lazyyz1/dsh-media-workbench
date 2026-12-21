@@ -20,7 +20,7 @@ test('真实 v1 升级保留历史双档、只读审计、逐版本回滚与幂�
   assert.throws(() => migrateDatabase(db), /test failure/)
   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='dossier_bindings_v2'").get().n,0)
   db.exec('DROP TRIGGER fail')
-  for (let i=0;i<2;i++) assert.equal(migrateDatabase(db),2)
+  for (let i=0;i<2;i++) assert.equal(migrateDatabase(db),3)
   assert.equal(db.prepare('SELECT applied_at FROM schema_migrations WHERE version=1').get().applied_at,123)
   assert.equal(db.prepare('SELECT count(*) n FROM dossier_bindings').get().n,2)
   assert.equal(db.prepare('SELECT count(*) n FROM dossier_bindings_v2').get().n,0)
@@ -115,7 +115,7 @@ test('四个独立槽位、紧凑插入、剪辑稿优先、双投影敏感文�
   dossier.formula = { hook: '138-0000-0000', proof: '微信号 test-x', cta: 'https://example.invalid/x' }
   for (const projectionPolicy of ['company_internal_full_v1','employee_safe_v1']) {
     const plan = buildDossierV2Plan(dossier,{ projectionPolicy })
-    assert.equal(plan.layoutVersion,'v2.3-benchmark')
+    assert.equal(plan.layoutVersion,'v2.4-benchmark')
     assert.deepEqual(plan.anchors.slice(1,5).map(x => x.anchorId),[1,2,3,4].map(n => 'top.kpi.slot'+n))
     assert.ok(insertionBatches(plan).every(x => x.descendants.length <= 100))
     const raw = JSON.stringify(plan)
@@ -213,13 +213,16 @@ test('视频卡片只接受本租户同片同版本指定剪辑上传稿，链�
 test('六节中文顺序、基础信息行、显式零和来源隔离，固定业务日期',t => {
   const { dossier } = dossierContext(t)
   dossier.metrics.totalPlays = 0
-  const plan = buildDossierV2Plan(dossier)
+  const plan = buildDossierV2Plan({ ...dossier, publishDate: '2026-12-21 14:30', reason: '联系 010-12345678' })
   const labels = id => plan.anchors.find(a => a.anchorId === id).blocks.filter(b => b.block_type === 2).map(textContent)
+  assert.ok(labels('top.identity').includes('2026-12-21 14:30'))
+  assert.ok(!JSON.stringify(plan).includes('010-12345678'))
   assert.deepEqual(plan.descendants.filter(b => b.block_type === 3).map(textContent),[
     '01 效果漏斗与投流画像','02 关键帧与五幕叙事','03 拍剪质量体检','04 爆款公式与下条迭代清单',
     '05 匿名销售质量与衍生追踪','06 原稿、口播逐字稿与同步记录'])
-  assert.deepEqual(labels('top.identity').filter((_,i) => i%2 === 0).slice(1),[
-    '视频唯一编号','出镜IP与账号','业务线与推广产品','发布日期','流量方式','当前效果评级','成片规格','声画概览','原视频入口','可复用标签'])
-  assert.deepEqual(labels('sec1.funnel').slice(2,6),['总播放量','0','自然播放','待核'])
-  assert.deepEqual(labels('sec3.craft').slice(0,2),['检测项','画面与声音实测值'])
+  assert.deepEqual(labels('top.identity').filter((_,i) => i%2 === 0),[
+    '视频编号 / 评级','出镜IP与账号','流量方式','业务线与推广产品','发布日期','成片规格','声画硬体检','原视频入口','可复用标签','复盘状态'])
+  assert.deepEqual(labels('sec1.funnel').slice(0,5),['漏斗环节','真实数据','进度 / 转化率可视化','核心效率 / 单价','信号诊断'])
+  assert.ok(labels('sec1.funnel').includes('总播放量 0\n自然播放 待核'))
+  assert.deepEqual(labels('sec3.craft').slice(0,4),['环节维度','评估状态','实测表现','下一条复刻 / 精剪优化动作'])
 })

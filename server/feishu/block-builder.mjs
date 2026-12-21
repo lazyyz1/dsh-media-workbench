@@ -30,14 +30,19 @@ export class BlockBuilder {
   root(...ids) { this.roots.push(...ids) }
   text(content, field = 'text', style = {}) {
     if (!Object.hasOwn(textTypes, field)) throw new Error('Unsupported text block')
-    const chunks = ['']
-    for (const { segment } of new Intl.Segmenter('zh',{ granularity: 'grapheme' }).segment(String(content))) {
-      if (segment.length > 1200) throw new Error('Text cluster too long')
-      if (chunks.at(-1).length + segment.length > 1200) chunks.push('')
-      chunks[chunks.length-1] += segment
-    }
+    const runs = Array.isArray(content) ? content : [{ content }]
+    const elements = runs.flatMap(run => {
+      if (typeof run.content !== 'string') throw new Error('Invalid rich text')
+      const chunks = ['']
+      for (const { segment } of new Intl.Segmenter('zh',{ granularity:'grapheme' }).segment(run.content)) {
+        if (segment.length > 1200) throw new Error('Text cluster too long')
+        if (chunks.at(-1).length + segment.length > 1200) chunks.push('')
+        chunks[chunks.length-1] += segment
+      }
+      return chunks.map(value => ({ text_run:{ content:value,text_element_style:{ ...style,...run.style } } }))
+    })
     return this.add(textTypes[field], field, {
-      elements: chunks.map(value => ({ text_run: { content: value, text_element_style: style } })),
+      elements,
       style: field === 'todo' ? { done: false } : {},
     })
   }
@@ -47,18 +52,18 @@ export class BlockBuilder {
     this.images.push({ id, slot, hash, width, height })
     return id
   }
-  callout(children) {
-    return this.add(19,'callout',{ background_color: 5, border_color: 5, emoji_id: 'pushpin' },children)
+  callout(children,{ background_color=5,border_color=background_color,emoji_id='pushpin' }={}) {
+    return this.add(19,'callout',{ background_color,border_color,emoji_id },children)
   }
   column(...children) { return this.add(25,'grid_column',{ width_ratio: 25 },children) }
   grid(columns) { return this.add(24,'grid',{ column_size: columns.length },columns) }
-  table(rows, widths) {
+  table(rows, widths, { headerRow=true }={}) {
     if (widths.reduce((a,b) => a+b,0) !== 800 || !rows.length || rows.some(row => row.length !== widths.length))
       throw new Error('Invalid table dimensions')
     const cells = rows.flatMap((row, i) => row.map(value => this.add(32,'table_cell',{},
-      [this.text(value,'text',i === 0 ? { bold: true } : {})])))
+      [this.text(value,'text',headerRow && i === 0 ? { bold: true } : {})])))
     return this.add(31,'table',{ property: { column_size: widths.length, row_size: rows.length,
-      header_row: true, column_width: widths } },cells)
+      header_row: headerRow, column_width: widths } },cells)
   }
   build(allowed) {
     const anchors = allowed.map(({ id, immutable }) => {

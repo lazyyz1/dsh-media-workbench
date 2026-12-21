@@ -1,7 +1,7 @@
 export const SPACE_ID = '7718387669654310088'
 export const FULL = 'company_internal_full_v1'
 export const SAFE = 'employee_safe_v1'
-export const LAYOUT = 'v2.3-benchmark'
+export const LAYOUT = 'v2.4-benchmark'
 export const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 export function spaceId(value) {
   if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) throw new TypeError('Invalid space id')

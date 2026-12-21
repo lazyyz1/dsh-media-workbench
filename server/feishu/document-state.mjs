@@ -115,6 +115,7 @@ function fingerprint(block) {
   const field = textField(block)
   if (field) return digest(block[field].elements)
   if (block.image) return digest(block.image.token ?? null)
+  if (block.callout) return digest([block.children,block.callout])
   return digest(block.children ?? [])
 }
 export function snapshot(anchor, doc, mapping, plan, emptyImages = false) {
@@ -149,6 +150,8 @@ export function diffAnchor(anchor, saved, doc, plan, protection) {
       const image = plan.images.find(item => item.id === old.local)
       if (!old.source || old.source !== image.hash) images.push({ ...image, blockId: old.id })
       else ensure(remote.image?.token, 'Missing bound image')
+    } else if (block.callout && old.source !== digest(block)) {
+      edits.push({ block_id:old.id,update_callout:block.callout })
     } else if (old.source !== digest(block)) {
       const field = textField(block)
       ensure(field, 'Managed structure changed')

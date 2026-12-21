@@ -48,7 +48,7 @@ export function mockClient() {
     },
     async appendRich(key,rev,token,{ childrenId,descendants,index }) {
       assert.equal(rev,revision)
-      assert.ok(descendants.length <= 150 && token)
+      assert.ok(descendants.length <= 100 && token)
       commit('insert',() => {
         const mapped = new Map(descendants.map((b,i) => [b.block_id,'test-block-' + (i+blocks.size)]))
         for (const block of structuredClone(descendants)) {
@@ -76,7 +76,8 @@ export function mockClient() {
       commit('edit',() => {
         for (const r of requests) {
           const block = blocks.get(r.block_id)
-          if (r.update_text_style) {
+          if (r.update_callout) block.callout = structuredClone(r.update_callout)
+          else if (r.update_text_style) {
             assert.deepEqual(r.update_text_style.fields,[2])
             block.todo.style.done = r.update_text_style.style.done
           } else block[textField(block)].elements = structuredClone(r.update_text_elements.elements)

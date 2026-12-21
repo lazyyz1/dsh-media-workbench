@@ -1,6 +1,7 @@
 import { FULL,SAFE,assertWritable,validateTarget } from '../server/feishu/kb-targets.mjs'
 import { loadConfig } from '../server/config.mjs'
-import { createAuthorityClient, checkAuthority, permissions } from '../server/auth/authorization.mjs'
+import { createAuthorityClient, checkAuthority } from '../server/auth/authorization.mjs'
+import { objectPolicy } from '../server/auth/object-policy.mjs'
 import { deny } from '../server/auth/office-verifier.mjs'
 
 // Inject this guard into the sync engine. Starting a Worker never claims a job.
@@ -29,8 +30,8 @@ export function createDossierJobGuard({ db, tenantId, jobId, config, authorityCl
     if (!video) deny(409,'VERSION_CONFLICT')
     const principal = { tenantId, personId: job.personId, employmentEpoch: job.employmentEpoch,
       grantVersion: job.grantVersion, authzVersion: job.authzVersion }
-    const grants = permissions(db,principal,video)
-    if (!grants.domainRoles.some(r => r === 'boss' || r === 'ops') ||
+    const grants = objectPolicy(db,principal,{ videoId })
+    if (!grants.allowedActions.includes('dossier.sync') ||
       !(projectionPolicy === SAFE || projectionPolicy === FULL && grants.canViewFunds)) deny(403,'JOB_FORBIDDEN')
     return principal
   }

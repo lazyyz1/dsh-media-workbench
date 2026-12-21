@@ -3,8 +3,13 @@ import { resolve } from 'node:path'
 import { openDatabase, transaction } from './connection.mjs'
 import { initialSchema } from './migrations/001_init.mjs'
 import { dossierIdentitySchema,registerProtectedPages } from './migrations/002_dossier_identity.mjs'
+import { productionPipelineSchema } from './migrations/003_production_pipeline.mjs'
 
-const migrations = [{ sql: initialSchema },{ sql: dossierIdentitySchema,seed: registerProtectedPages }]
+const migrations = [
+  { sql: initialSchema },
+  { sql: dossierIdentitySchema, seed: registerProtectedPages },
+  { sql: productionPipelineSchema },
+]
 export const LATEST_SCHEMA_VERSION = migrations.length
 
 function currentVersion(db) {

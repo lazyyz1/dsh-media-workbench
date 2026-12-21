@@ -6,7 +6,7 @@ let count = 0
 function check(dir) {
   for (const item of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, item.name)
-    if (item.isDirectory()) check(path)
+    if (item.isDirectory() && item.name!=='node_modules') check(path)
     else if (item.isFile() && path.endsWith('.mjs')) syntax(path)
   }
 }

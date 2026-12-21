@@ -1,0 +1,202 @@
+import { randomUUID } from 'node:crypto'
+import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
+import { assignCrew,scheduleEdit } from '../../shared/domain/schedule.mjs'
+import { normalizeText,readManuscripts } from '../../shared/parsers/manuscript.mjs'
+import { parseCloudLink } from '../../shared/parsers/cloud-links.mjs'
+import { objectPolicy } from '../auth/object-policy.mjs'
+import { deny } from '../auth/office-verifier.mjs'
+import { createCredentialVault } from '../security/credential-vault.mjs'
+import { allowed,bump,check,clean,conflict,date,evidence,ids,integer,parse,permit,principal,receipt,shape,version,video } from './workflow.mjs'
+
+const destinations = new Map([['duanzong_b','DZ'],['duanzong_c','TG'],['shanshi_b','SS']])
+function policy(mode) {
+  check(['editor_publish','ops_publish','mixed'].includes(mode))
+  return mode
+}
+
+function issueNumber(ctx,prefix,day) {
+  const { db,tenant } = ctx
+  const code = day.slice(2).replaceAll('-','')
+  const key = [tenant,prefix,code]
+  // The v3 sequence trigger rejects a non-advancing INSERT even on UPSERT.
+  const old = db.prepare(`SELECT last_sequence FROM video_number_sequences
+    WHERE tenant_id=? AND ip_prefix=? AND date_code=?`).get(...key)
+  let seq = old?.last_sequence ?? 0
+  let id
+  do {
+    conflict(++seq<=999999,'SEQUENCE_EXHAUSTED')
+    id = `${ctx.videoPrefix}${prefix}-${code}-${String(seq).padStart(2,'0')}`
+  } while (db.prepare(`SELECT 1 FROM videos WHERE tenant_id=? AND video_id=?
+    UNION ALL SELECT 1 FROM protected_feishu_resources WHERE resource_type='video_code' AND resource_id=?`).get(tenant,id,id))
+  if (old) db.prepare(`UPDATE video_number_sequences SET last_sequence=?
+    WHERE tenant_id=? AND ip_prefix=? AND date_code=?`).run(seq,...key)
+  else db.prepare('INSERT INTO video_number_sequences VALUES(?,?,?,?)').run(...key,seq)
+  return id
+}
+
+export function requireRole(ctx,id,person,...roles) {
+  const actor = principal(ctx,person)
+  const policy = objectPolicy(ctx.db,actor,{ videoId:id })
+  allowed(policy.domainRoles.some(r => roles.includes(r)))
+  return actor
+}
+
+export function createCard(ctx,b,parent=null) {
+  shape(b,['projectId','businessLine','accountId','destinationId','businessDate','topicTitle',
+    'assignedShooterId','assignedEditorId'],['assignedReviewerId','publishPolicyMode'])
+  const { projectId,businessLine,accountId,assignedShooterId:shooter,assignedEditorId:editor,
+    assignedReviewerId:reviewer=null,destinationId } = b
+  ids(projectId,businessLine,accountId,shooter,editor)
+  check(shooter!==editor && destinations.has(destinationId))
+  const title = clean(b.topicTitle,200)
+  const mode = policy(b.publishPolicyMode===undefined ? 'mixed' : b.publishPolicyMode)
+  const day = date(b.businessDate)
+  const { db,tenant,person,now } = ctx
+  permit(ctx,{ scope:'project',projectId,businessLine,accountId },'video.create')
+  const id = issueNumber(ctx,destinations.get(destinationId),day)
+  db.prepare(`INSERT INTO videos(tenant_id,video_id,project_id,business_line,account_id) VALUES(?,?,?,?,?)`)
+    .run(tenant,id,projectId,businessLine,accountId)
+  requireRole(ctx,id,shooter,'shooter')
+  requireRole(ctx,id,editor,'editor')
+  if (reviewer!==null) requireRole(ctx,id,reviewer,'acting_reviewer','ops','boss')
+  assignCrew({ id },{ id:shooter,role:'shooter' },{ id:editor,role:'editor' })
+  db.prepare(`INSERT INTO video_cards(tenant_id,video_id,destination_id,topic_title,business_date,creator_person_id,
+    assigned_shooter_id,assigned_editor_id,assigned_reviewer_id,parent_video_id,remake_variable,
+    publish_policy_mode,archive_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?)`)
+    .run(tenant,id,destinationId,title,day,person,shooter,editor,reviewer,parent?.parent_video_id ?? null,
+      parent?.changed_variable ?? null,mode,now,now)
+  return id
+}
+
+export function createVideo(ctx,params,b) {
+  const videoId = createCard(ctx,b)
+  return receipt(videoId,{ videoId,version:1 })
+}
+export function changePolicy(ctx,{ videoId },b) {
+  shape(b,['version','publishPolicyMode'])
+  const card = video(ctx,videoId,'policy.write')
+  version(b.version,card.version)
+  const mode = policy(b.publishPolicyMode)
+  ctx.db.prepare('UPDATE video_cards SET publish_policy_mode=?,updated_at=? WHERE tenant_id=? AND video_id=?')
+    .run(mode,ctx.now,ctx.tenant,videoId)
+  return receipt(videoId,{ version:bump(ctx,videoId),publishPolicyMode:mode })
+}
+
+const wallMinute = (day,n) => day+'T'+String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')
+export function readSchedule(ctx,{ videoId }) {
+  const card = video(ctx,videoId)
+  return { version:card.version,scheduledDate:card.scheduled_date,editWindowStartMin:card.edit_window_start_min,
+    editWindowEndMin:card.edit_window_end_min,due:evidence(ctx,'schedule.write',videoId)?.due ?? null }
+}
+export function schedule(ctx,{ videoId },b) {
+  shape(b,['version','scheduledDate','editWindowStartMin','editWindowEndMin','due'])
+  const card = video(ctx,videoId,'schedule.write')
+  version(b.version,card.version)
+  const { scheduledDate:day,editWindowStartMin:start,editWindowEndMin:end,due } = b
+  if (day!==null) date(day)
+  if (due!==null) {
+    check(typeof due==='string' && /^20\d\d-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d$/.test(due))
+    date(due.slice(0,10))
+    check(!day || due.slice(0,10)>=day)
+  }
+  if (start!==null || end!==null) {
+    check(day && integer(start)<integer(end) && end<=1440)
+    const editorId = card.assigned_editor_id
+    const cards = ctx.db.prepare(`SELECT * FROM video_cards WHERE tenant_id=? AND assigned_editor_id=?
+      AND scheduled_date=? AND archive_status='active' AND edit_window_start_min IS NOT NULL`)
+      .all(ctx.tenant,editorId,day).map(r => ({ id:r.video_id,editorId,stage:'edit',
+        editSlot:wallMinute(day,r.edit_window_start_min),minutes:r.edit_window_end_min-r.edit_window_start_min }))
+    const role = objectPolicy(ctx.db,ctx.actor,{ videoId }).domainRoles.find(r => ['ops','boss'].includes(r))
+    try {
+      scheduleEdit(cards,{ id:videoId,editorId,stage:'edit' },{ id:ctx.person,role },wallMinute(day,start),due,end-start)
+    } catch (error) {
+      if (error.message==='Editor conflict') deny(409,'EDITOR_CONFLICT')
+      deny(400,'INVALID_INTERVAL')
+    }
+  }
+  ctx.db.prepare(`UPDATE video_cards SET scheduled_date=?,edit_window_start_min=?,edit_window_end_min=?,
+    updated_at=? WHERE tenant_id=? AND video_id=?`).run(day,start,end,ctx.now,ctx.tenant,videoId)
+  return receipt(videoId,{ scheduledDate:day,editWindowStartMin:start,editWindowEndMin:end,due,version:bump(ctx,videoId) })
+}
+
+export function parseManuscript(input) {
+  const text = clean(parse(() => normalizeText(input)),64000)
+  check(text.split('\n').length<=2000 && text.split('\n').every(line => line.length<=4096))
+  check(parse(() => readManuscripts(text)).length===1,'INVALID_MANUSCRIPT')
+  return { text,hash:sha256(text) }
+}
+
+export function addRevision(ctx,id,content,source=null) {
+  const { db,tenant } = ctx
+  if (source!==null) {
+    ids(source)
+    check(db.prepare(`SELECT 1 FROM remake_requests WHERE tenant_id=? AND child_video_id=?
+      AND remake_id=? AND status='created'`).get(tenant,id,source))
+  }
+  const no = db.prepare(`SELECT coalesce(max(revision_no),0)+1 n FROM manuscript_revisions
+    WHERE tenant_id=? AND video_id=?`).get(tenant,id).n
+  db.prepare(`UPDATE manuscript_revisions SET review_status='superseded' WHERE tenant_id=? AND video_id=?
+    AND review_status<>'superseded'`).run(tenant,id)
+  db.prepare(`INSERT INTO manuscript_revisions(tenant_id,video_id,revision_no,content_markdown,content_sha256,
+    author_person_id,review_status,source_remake_id,created_at) VALUES(?,?,?,?,?,?,'submitted',?,?)`)
+    .run(tenant,id,no,content.text,content.hash,ctx.person,source,ctx.now)
+  return { revisionNo:no,contentSha256:content.hash }
+}
+
+export function manuscript(ctx,{ videoId },b) {
+  shape(b,['version','contentMarkdown'],['sourceRemakeId'])
+  version(b.version,video(ctx,videoId,'manuscript.write').version)
+  const revision = addRevision(ctx,videoId,ctx.manuscript,b.sourceRemakeId)
+  return receipt(videoId,{ ...revision,version:bump(ctx,videoId) })
+}
+export function manuscripts(ctx,{ videoId }) {
+  const card = video(ctx,videoId)
+  const revisions = ctx.db.prepare(`SELECT revision_no revisionNo,content_markdown contentMarkdown,
+    content_sha256 contentSha256,review_status reviewStatus,author_person_id authorPersonId,
+    source_remake_id sourceRemakeId,created_at createdAt FROM manuscript_revisions
+    WHERE tenant_id=? AND video_id=? ORDER BY revision_no`).all(ctx.tenant,videoId)
+  return { version:card.version,revisions }
+}
+
+export function handoff(ctx,{ videoId },b) {
+  shape(b,['rawVersion','shareText'])
+  const { db,tenant,person,now } = ctx
+  const card = video(ctx,videoId)
+  const old = db.prepare(`SELECT raw_version,credential_id FROM shoot_handoffs
+    WHERE tenant_id=? AND video_id=? ORDER BY raw_version DESC LIMIT 1`).get(tenant,videoId)
+  permit(ctx,{ videoId },old ? 'handoff.repair' : 'handoff.submit')
+  conflict(integer(b.rawVersion)===(old?.raw_version ?? 0))
+  const { cleanUrl,passcode,kind } = parse(() => parseCloudLink(b.shareText),'INVALID_SHARE')
+  const url = new URL(cleanUrl)
+  check(kind==='share' && !url.hash && !/[#@ ]/.test(cleanUrl)
+    && [...url.searchParams].every(([key,value]) => ['surl','id','shareid','uk','usp'].includes(key) && /^[\w-]+$/.test(value))
+    && !/(?:pwd|passcode|password|code|提取码|密码)=/i.test(parse(() => decodeURIComponent(cleanUrl)))
+    && !(passcode && decodeURIComponent(cleanUrl).includes(passcode)),'INVALID_SHARE')
+  db.prepare(`UPDATE shoot_handoffs SET status='superseded',superseded_at=? WHERE tenant_id=? AND video_id=?
+    AND status IN ('submitted','accepted')`).run(now,tenant,videoId)
+  if (old?.credential_id) db.prepare(`UPDATE media_credentials SET revoked_at=? WHERE tenant_id=? AND credential_id=?
+    AND revoked_at IS NULL`).run(now,tenant,old.credential_id)
+  const handoffId = randomUUID(), rawVersion = b.rawVersion+1
+  db.prepare(`INSERT INTO shoot_handoffs(tenant_id,video_id,raw_version,handoff_id,shooter_person_id,
+    assigned_editor_id,share_url,status,created_at) VALUES(?,?,?,?,?,?,?,'submitted',?)`)
+    .run(tenant,videoId,rawVersion,handoffId,person,card.assigned_editor_id,cleanUrl,now)
+  if (passcode) {
+    const vault = createCredentialVault({ db,keys:ctx.credentialKeys,keyVersion:ctx.credentialKeyVersion })
+    try { vault.write(ctx.actor,{ objectType:'shoot_handoff',objectId:handoffId },passcode) }
+    catch { deny(503,'CREDENTIAL_UNAVAILABLE') }
+  }
+  return receipt(handoffId,{ videoId,handoffId,rawVersion })
+}
+
+export function accept(ctx,{ videoId,handoffId },b) {
+  shape(b,['rawVersion'])
+  const card = video(ctx,videoId)
+  allowed(card.assigned_editor_id===ctx.person)
+  const handoff = ctx.db.prepare(`SELECT * FROM shoot_handoffs WHERE tenant_id=? AND video_id=?
+    ORDER BY raw_version DESC LIMIT 1`).get(ctx.tenant,videoId)
+  conflict(handoff?.handoff_id===handoffId && handoff.raw_version===integer(b.rawVersion,1) && handoff.status==='submitted')
+  permit(ctx,{ videoId,handoffId,rawVersion:b.rawVersion },'handoff.accept')
+  ctx.db.prepare(`UPDATE shoot_handoffs SET accepted_by_editor_id=?,accepted_at=?,status='accepted'
+    WHERE tenant_id=? AND handoff_id=?`).run(ctx.person,ctx.now,ctx.tenant,handoffId)
+  return receipt(handoffId,{ videoId,handoffId,rawVersion:b.rawVersion,status:'accepted' })
+}

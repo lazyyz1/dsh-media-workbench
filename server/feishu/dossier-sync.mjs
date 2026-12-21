@@ -156,7 +156,7 @@ function recoverWrite(ctx, anchor, saved, mapping) {
   for (const [id,hash] of desired) {
     const i = saved.findIndex(row => row.id === id)
     const remote = doc.byId.get(id)
-    ensure(i >= 0 && remote && digest(remote.image ? remote.image.token : textContent(remote)) === hash,
+    ensure(i >= 0 && remote && digest(remote.image ? remote.image.token : remote.callout ?? textContent(remote)) === hash,
       'Write outcome conflicts with remote content')
     saved[i] = next[i]
   }
@@ -325,11 +325,14 @@ async function update(ctx) {
       return !reason
     }
     if (edits.length) {
-      const content = e => e.update_text_elements.elements.map(run => run.text_run.content).join('')
+      const content = e => e.update_callout ?? e.update_text_elements.elements.map(run => run.text_run.content).join('')
       const desired = edits.map(e => [e.block_id,digest(content(e))])
       const updated = await applyAndRead(ctx,anchor,desired,checked,permitted,
         (rev,token) => client.batchUpdate(id,rev,token,edits),
-        doc => intact(doc) && edits.every(e => textContent(doc.byId.get(e.block_id)) === content(e)))
+        doc => intact(doc) && edits.every(e => {
+          const remote = doc.byId.get(e.block_id)
+          return digest(remote.callout ?? textContent(remote)) === digest(content(e))
+        }))
       if (!updated) continue
       ctx.doc = updated
       recoverWrite(ctx,anchor,saved,mapping)

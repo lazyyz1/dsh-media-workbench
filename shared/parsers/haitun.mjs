@@ -69,6 +69,14 @@ function parseFields(input, labels, dictionary) {
 
 export const parseSales = input => parseFields(input, salesLabels, sales)
 
+// Importing a ledger row requires an explicit unit and a single canonical column.
+// Legacy free-text aliases such as net leads are not valid platform metrics.
+export function haitunColumn(name) {
+  const label = name.normalize('NFKC').replace(/[\s:]/g,'').replace(/\((元|人|次)\)$/,'')
+  if (/净客资|总客资/.test(label) || label==='微信豆消耗') return
+  return fields.get(label)
+}
+
 export function parseHaitun(input) {
   const result = parseFields(input, adLabels, fields)
   const { cashFen, beansFen, spendFen } = result

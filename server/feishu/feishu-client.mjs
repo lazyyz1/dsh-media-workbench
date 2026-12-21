@@ -184,7 +184,9 @@ function dossierClient(transport,{ db,scheduler = processQueue }) {
       return write('doc:'+key,[key,...requests.map(x => x.block_id)],() => {
         assertPayloadWritable(db,requests)
         for (const item of requests) {
-          if (Object.keys(item).some(k => !['block_id','update_text_elements','update_text_style'].includes(k))) invalid()
+          if (Object.keys(item).some(k => !['block_id','update_text_elements','update_text_style','update_callout'].includes(k))) invalid()
+          if (item.update_callout && (Object.keys(item).length!==2 ||
+            Object.keys(item.update_callout).some(k => !['background_color','border_color','emoji_id'].includes(k)))) invalid()
         }
         return request('PATCH',doc(key)+'/blocks/batch_update',rev(revision,token),{ requests })
       })

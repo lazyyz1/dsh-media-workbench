@@ -3,14 +3,26 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24.0.0" },
-  "exports": { ".": "./index.mjs", "./package.json": "./package.json" },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
   "scripts": {
     "check": "node scripts/check.mjs",
     "migrate": "node server/db/migrate.mjs",
     "test": "node --test \"tests/**/*.test.mjs\"",
     "start:api": "node server/api.mjs",
     "start:worker": "node worker/index.mjs"
+  },
+  "optionalDependencies": {
+    "cos-nodejs-sdk-v5": "3.0.0"
   }
 }

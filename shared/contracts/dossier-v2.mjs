@@ -44,7 +44,7 @@ export function validateAiAnalysisOutput(output, allowedEvidenceIds) {
   if (!(allowedEvidenceIds instanceof Set || Array.isArray(allowedEvidenceIds))) throw new TypeError('Evidence list required')
   const allowed = new Set(allowedEvidenceIds)
   function checkEvidence(item) {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(item.evidence_id) || !allowed.has(item.evidence_id))
+    if (typeof item.evidence_id!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(item.evidence_id) || !allowed.has(item.evidence_id))
       throw new Error('Unknown evidence')
     safeText(item.evidence_id)
   }
@@ -68,6 +68,8 @@ export function validateAiAnalysisOutput(output, allowedEvidenceIds) {
   return true
 }
 
+export const validateAiDossierOutput = validateAiAnalysisOutput
+
 // Curated phrases only. Free-form customer text, even inside a permitted key, never crosses this boundary.
 const writingCopy = Object.freeze({
   question: '用一个问题开场', contrast: '对比前后变化', demonstration: '展示具体步骤',
@@ -75,7 +77,7 @@ const writingCopy = Object.freeze({
 })
 export function buildExternalWritingBrief(dossier) {
   const { videoId, skeleton } = dossier
-  if (typeof videoId !== 'string' || !/^[A-Z]{2,12}-[A-Z0-9]{2,12}-\d{2,6}$/.test(videoId))
+  if (typeof videoId !== 'string' || !/^(?:[A-Z]{2,12}-[A-Z0-9]{2,12}|TEST-(?:DZ|TG|SS)-\d{6})-\d{2,6}$/.test(videoId))
     throw new Error('Invalid reference')
   if (sensitiveRaw.test(videoId) || sensitiveCompact.test(videoId.replace(/-/g, ''))) throw new Error('Sensitive reference')
   if (!Array.isArray(skeleton) || skeleton.length > 16) throw new Error('Invalid skeleton')

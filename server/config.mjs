@@ -1,4 +1,8 @@
 import { spaceId } from './feishu/kb-targets.mjs'
+import { validateCosEndpoint } from './storage/storage-contract.mjs'
+import { createTencentCosAdapter } from './storage/tencent-cos.mjs'
+import { createDeepSeekClient } from './ai/deepseek-client.mjs'
+import { createDoubaoAsr } from './ai/doubao-asr.mjs'
 
 function portNumber(raw) {
   if (!['string', 'number'].includes(typeof raw) || !/^(0|[1-9]\d{0,4})$/.test(raw) || Number(raw) > 65535)
@@ -17,13 +21,26 @@ export function loadConfig(env = process.env) {
       return typeof value === 'string' && /^[\x21-\x7e]{8,4096}$/.test(value)
     })
   }
+  const bucket = env.MEDIA_STORAGE_BUCKET, region = env.MEDIA_STORAGE_REGION
+  const storage = configured('STORAGE', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY') && !!bucket && !!region
   const capabilities = Object.freeze({
-    storage: configured('STORAGE', 'STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY'),
+    storage,
     asr: configured('ASR', 'ASR_API_KEY'),
     ai: configured('AI', 'AI_API_KEY'),
     feishu: configured('FEISHU', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET'),
   })
   const config = { host, port, capabilities }
+  for (const [name,service,factory] of [['createAI','AI',createDeepSeekClient],['createASR','ASR',createDoubaoAsr]]) {
+    if (!capabilities[service.toLowerCase()]) continue
+    const isolated = { ['MEDIA_'+service+'_API_KEY']:env['MEDIA_'+service+'_API_KEY'],['MEDIA_'+service+'_ENABLED']:'true' }
+    Object.defineProperty(config,name,{ value:options => factory({ ...options,env:isolated }) })
+  }
+  if (storage) {
+    const endpoint = validateCosEndpoint({ bucket,region,endpoint:env.MEDIA_STORAGE_ENDPOINT })
+    const secretId = env.MEDIA_STORAGE_ACCESS_KEY, secretKey = env.MEDIA_STORAGE_SECRET_KEY
+    Object.defineProperty(config,'createStorage',{ value:() =>
+      createTencentCosAdapter({ enabled:true,bucket,region,endpoint,secretId,secretKey }) })
+  }
   for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR',
     feishuSpaceId: 'FEISHU_SPACE_ID', feishuParentNodeToken: 'FEISHU_PARENT_NODE_TOKEN',
     apiAuthorityFile: 'API_AUTHORITY_FILE', workerAuthorityFile: 'WORKER_AUTHORITY_FILE',

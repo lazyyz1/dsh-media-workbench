@@ -48,15 +48,35 @@ export async function verifyLive(args, { client, isolation, rasterizer = rasteri
     const testStamp = String(Date.now())
     const target = { tenantId,...isolation }
     const actor = { tenantId, personId: 'test-reviewer', canViewFunds: true }
+    const today = new Date(Date.now()+28800000).toISOString().slice(0,10)
     const dossier = { tenantId, videoId, version: 1,
-      businessDate: new Date(Date.now()+28800000).toISOString().slice(0,10),approvedTopic: '隔离验收',mode: 'paid', platform: '隔离测试', verdict: '测试开场展示动作',
-      metrics: { paidPlays: 18000, clickPeople: 270, clickCount: 320, spendFen: 21400, idleSpendFen: 1200, addPeople: 19 },
+      businessDate: today, approvedTopic: '隔离验收', mode: 'paid', platform: '隔离测试',
+      rating: '投流达标样板', status: '投流达标样板', syncStatus: '已同步',
+      ipAccount: '测试主讲（隔离）· 视频号', lineProduct: '隔离测试业务线 · 示范课程',
+      publishDate: today + ' 14:30', specification: '00:30（1080×1920 · 30fps）',
+      avOverview: '停顿 0.8s · 响度 -15 LUFS · 12 次切镜',
+      reuseTags: '结果前置钩子 · 步骤实景演示 · 明确收口',
+      verdict: '测试开场直接亮结果，单客资效率达标可小步复投',
+      reason: '前3秒抛出痛点与结果对比 + 中段演示落地步骤 + 结尾给出清晰领资料动作',
+      strategy: '海豚智投定向加热 · 24h · 目标成功添加',
+      metrics: { totalPlays: 19800, paidPlays: 18000, clickPeople: 270, clickCount: 320,
+        budgetFen: 25000, spendFen: 21400, cashFen: 15400, beansFen: 6000, beansCount: 600,
+        idleSpendFen: 1200, addPeople: 19, addCount: 22, shares: 48 },
       sales: { total: 17, valid: 9, invalid: 6, pending: 2, won: 2 },
       craft: { durationSec: 30, fps: 30, lufs: -15, peakDb: -2, cuts: 12, silenceSec: 0.8 },
-      story: [0,3,9,17,25].map((startSec,i) => ({ startSec,visual: '演示画面 ' + (i+1),purpose: '测试节奏' })),
-      actions: [{ action_id: 'test-review',role: 'editor', action: '核实开场节奏' }], frames: [],
-      evidenceIds: ['test-frame'], formula: { hook: '先看结果', proof: '展示步骤', cta: '提示复练' },
-      manuscript: '这是测试原稿', editorTranscript: '这是测试听写', planId: 'test-plan', targeting: '仅测试' }
+      story: [
+        { startSec: 0, quote: '「前3秒直接抛出核心结果对比」', visual: '开场中景出镜 + 顶部痛点大字', purpose: '3秒抓停并圈定目标受众', reuse: '首句零寒暄直接上危机或结果' },
+        { startSec: 3, quote: '「展示真实场景痛点与算账对比」', visual: '大屏切换真实对比数据画面', purpose: '用具体数字建立迫切感', reuse: '绑定1个具体场景+可比数字' },
+        { startSec: 9, quote: '「拆解核心认知与执行方法」', visual: '近景口播 + 关键要点字幕放大', purpose: '拉高专业度，区别于纯讲概念', reuse: '中段给1句反常识转折金句' },
+        { startSec: 17, quote: '「展示团队交付与真实案例」', visual: '插入实操界面与交付现场空镜', purpose: '打消信任顾虑完成排雷', reuse: '配3秒真实交付空镜佐证' },
+        { startSec: 25, quote: '「点左下角领取完整示范方案」', visual: '4秒近景强引导尾标', purpose: '收口筛选精准受众引导点击', reuse: '喊清给谁+具名资料名' },
+      ],
+      actions: [{ action_id: 'test-review', role: 'editor', action: '核实开场节奏与顶部安全区' }], frames: [],
+      evidenceIds: ['test-frame'],
+      formula: { highlight: '前3秒结果钩子 + 实景对比算账 + 4秒具名收口', hook: '先亮危机与结果对比', proof: '展示真实落地步骤与交付现场', cta: '点明适用人群与具名资料入口' },
+      manuscript: '这是隔离测试原稿：前3秒抛痛点，中段拆方法，结尾给清晰引导。',
+      editorTranscript: '这是剪辑随视频卡上传的隔离测试逐字稿（已跳过云端ASR）。',
+      planId: 'test-plan', targeting: '隔离测试定向人群（仅验证用）' }
     for (let i=0;i<4;i++) dossier.frames.push({ timeSec: i*7,
       png: await rasterizer(frame(i),{ width: 640, height: 360 }) })
     db.prepare("INSERT INTO videos VALUES(?,?,'test','test','test',1,0)").run(tenantId,videoId)
@@ -105,7 +125,7 @@ export async function verifyLive(args, { client, isolation, rasterizer = rasteri
     ensure(final.blocks.find(b => b.block_id === todo)?.todo?.style?.done === true)
     ensure((await client.comments(id)).some(c => c.comment_id === testComment.comment_id && commentBlocks(c).includes(comment)))
     const leads = structures('top.kpi.slot2').map(row => final.blocks.find(b => b.block_id === row.id))
-    ensure(leads.some(b => textContent(b) === '37'))
+    ensure(leads.some(b => textContent(b)?.includes('平台添加 37 · 净率')))
     const images = final.blocks.filter(b => b.image?.token)
     ensure(images.length === 5 && byType(27).every(b => images.some(img => img.block_id === b.block_id)))
     const nodes = await client.children(spaceId,parentNodeToken)

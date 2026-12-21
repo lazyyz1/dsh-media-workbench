@@ -43,7 +43,7 @@ function project(target,source,key,origins) {
   const dossier = link(source.dossierUrl,origins)
   const text = name => Array.isArray(source[name]) ? source[name].map(textValue) : textValue(source[name])
   if (target.targetId === '03') return {
-    '视频唯一编号': video,'发布日期': date,'出镜IP': text('ip'),'业务线与账号': text('lineAccount'),
+    '视频唯一编号': video,'发布日期': source.publishDate===null ? null : date,'出镜IP': text('ip'),'业务线与账号': text('lineAccount'),
     '视频主题': text('topic'),'流量方式': text('traffic'),'效果评级': text('rating'),
     '总播放量': count(source.totalPlays),'互动表现（关注/转发）': text('engagement'),
     '原视频链接': link(source.videoUrl,origins),'一视频一档链接': dossier,'原片云盘索引': link(source.assetIndex,origins),

@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { deny } from './office-verifier.mjs'
 import { transaction } from '../db/connection.mjs'
 import { audit } from './session-service.mjs'
+import { navigationPolicy, objectPolicy } from './object-policy.mjs'
 
 export function createAuthorityClient(config, service) {
   const url = URL.parse(config.authorityUrl)
@@ -66,24 +67,18 @@ export function localSession(request, db, now = Date.now()) {
       grant_version,authz_version,session_version)
     WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND p.employment_status='active'`)
     .get(sha256(match[1]), now)
-  if (!session || !JSON.parse(session.access).includes('member')) deny()
+  const roles = session && JSON.parse(session.access)
+  if (!Array.isArray(roles) || !roles.includes('member')) deny()
   delete session.access
   return { ...session }
 }
 
-// Join both grants inside the same scope. No role or field from a request is consulted.
-export function permissions(db, actor, video, now = Date.now()) {
-  const args = [actor.tenantId, actor.personId, actor.employmentEpoch, actor.grantVersion, actor.authzVersion, now, now]
-  if (video) args.push(video.project_id, video.business_line, video.account_id, video.video_id)
-  const grants = db.prepare(`SELECT r.role, a.can_view_funds FROM media_role_grants r
-    JOIN media_account_grants a USING(tenant_id,person_id,employment_epoch,grant_version,authz_version,project_id,business_line)
-    WHERE tenant_id=? AND person_id=? AND employment_epoch=? AND grant_version=? AND authz_version=?
-      AND r.revoked_at IS NULL AND a.revoked_at IS NULL
-      AND (r.expires_at IS NULL OR r.expires_at>?) AND (a.expires_at IS NULL OR a.expires_at>?)
-    ${video ? 'AND project_id=? AND business_line=? AND account_id=? AND (r.video_id IS NULL OR r.video_id=?)' : ''}`).all(...args)
-  const domainRoles = [...new Set(grants.map(g => g.role))].sort()
-  const canViewFunds = !domainRoles.some(r => ['shooter','editor'].includes(r))
-    && grants.some(g => g.can_view_funds === 1 && ['boss','ops','media_buyer'].includes(g.role))
+// Compatibility projection for callers that only need the two original fields.
+export function permissions(db, actor, video) {
+  const { domainRoles, canViewFunds } = video
+    ? objectPolicy(db, actor, { tenantId:video.tenant_id, videoId:video.video_id,
+      projectId:video.project_id, businessLine:video.business_line, accountId:video.account_id })
+    : navigationPolicy(db, actor)
   return { domainRoles, canViewFunds }
 }
 

@@ -19,9 +19,23 @@ function consume(db, claims) {
 function invalidate(db, v, now) {
   const revoke = table => db.prepare(`UPDATE ${table} SET revoked_at=? WHERE ${owner} AND revoked_at IS NULL`)
     .run(now, ...subject(v)).changes
+  db.prepare(`UPDATE acting_reviewer_delegations SET revoked_at=? WHERE tenant_id=? AND revoked_at IS NULL
+    AND (acting_reviewer_person_id=? OR delegator_person_id=?)`).run(now,...subject(v),v.personId)
+  db.prepare(`UPDATE upload_sessions SET status='revoked',session_version=session_version+1,updated_at=?
+    WHERE tenant_id=? AND uploader_person_id=? AND status IN ('initiated','uploading','completing')`)
+    .run(now,...subject(v))
+  const workers = db.prepare(`UPDATE worker_jobs SET status='cancelled',revoked_at=?,updated_at=?,
+    lease_generation=lease_generation+1,lease_owner=NULL,lease_expires_at=NULL,disk_reserved_bytes=0
+    WHERE ${owner} AND status IN ('pending','running','retry')`).run(now,now,...subject(v)).changes
+  // Keep reservations and provider evidence intact until settlement. Never resubmit unknown work.
+  db.prepare(`UPDATE ai_jobs SET revoked_at=?,updated_at=?,version=version+1,
+    status=CASE WHEN status IN ('APPROVED','BUDGET_RESERVED') THEN 'CANCELLED'
+      ELSE 'RECONCILIATION_REQUIRED' END
+    WHERE tenant_id=? AND (person_id=? OR approved_by_person_id=?) AND revoked_at IS NULL
+      AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED','SETTLED')`).run(now,now,...subject(v),v.personId)
   return {
     revokedSessions: revoke('media_sessions'),
-    cancelledJobs: db.prepare(`UPDATE outbox_jobs SET status='cancelled' WHERE ${owner}
+    cancelledJobs: workers + db.prepare(`UPDATE outbox_jobs SET status='cancelled' WHERE ${owner}
       AND status IN ('pending','queued','running','retry')`).run(...subject(v)).changes,
     invalidatedGrants: revoke('media_role_grants') + revoke('media_account_grants'),
   }

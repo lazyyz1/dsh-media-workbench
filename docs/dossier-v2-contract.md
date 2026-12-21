@@ -1,4 +1,4 @@
-# 一视频一档 v2.3 标杆契约
+# 一视频一档 v2.4 标杆契约
 
 2026-12-19 定稿的知识库采用平铺 01–10。2026-12-21 批准选项 A。每个租户的每片仅有一个正式目录和一份 canonical 正式档。05_一视频一档与 06_每日投流总账在企业内部公开完整投流复盘，采用 company_internal_full_v1。employee_safe_v1 用于脱敏输出，禁止为同片补建另一个正式档或在原目录切换阅读范围。访问资金的写入主体仍需资金授权。对外写稿始终使用下文的独立白名单。
 
@@ -6,7 +6,22 @@
 
 ## 版式与来源
 
-默认 layout_version 为 v2.3-benchmark。[定位契约](../shared/contracts/dossier-v2.mjs) 共 20 处，顶部用「15 秒结论」展示状态、结论、核心胜因或死因、下一步最高优动作，top.kpi.slot1 至 slot4 各自独立。基础信息顺序为视频唯一编号、出镜IP与账号、业务线与推广产品、发布日期、流量方式、当前效果评级、成片规格、声画概览、原视频入口、可复用标签。
+默认 layout_version 为 `v2.4-benchmark`。[定位契约](../shared/contracts/dossier-v2.mjs) 保留 20 个锚点、六章、两个四列网格、五张图、八张宽度合计各为 800 px 的原生表。DZ-261211-01 只供比对色板、信息密度和层级。表格位置按 2D 的八表约定。旧版绑定返回 `layout_migration_required`，不得原地强升、重建或另开正式档。
+
+三行结论区按评级使用绿色奖杯、黄色灯泡或红色警告。四个独立 KPI 槽位分别为蓝、绿、紫、橙高亮卡，每张在 grid_column 内以单个段落的三段富文本呈现灰色标签、主题色粗体主数及灰色副指标。自然流或受限投影使用蓝色眼睛图标，正文、图表和自由文本同步过滤金额及关键字。顶部身份证表 5 行 4 列，每行两对键值。底部紫色灯泡区包含保护说明和用于手工批注的末段 text，整个锚点永久 protected=1。
+
+| 表及锚点 | 列宽 px | 内容 |
+|---|---|---|
+| 1 top.identity | 115 / 285 / 115 / 285 | 无表头。编号与评级、出镜账号、流量、业务与产品、日期、规格、声画体检、视频入口、标签、复盘状态 |
+| 2 sec1.funnel | 125 / 135 / 185 / 145 / 210 | 五阶数据，十格 Unicode 进度、效率与信号。分母为零或缺数显示待核 |
+| 3 sec1.profile | 125 / 275 / 125 / 275 | 无表头。完整投影分列现金、微信豆金额和豆数，受限投影保留互动与来源口径 |
+| 4 sec2.story | 88 / 92 / 240 / 190 / 190 | 时间码、红橙蓝紫绿五幕、金句与画面、说服作用、复用方法 |
+| 5 sec3.craft | 120 / 92 / 294 / 294 | 检查维度、诊断图标、实测值、优化动作。已测仅表示有观测 |
+| 6 sec4.formula | 180 / 620 | 黄卡与开场、举证、引导 |
+| 7 sec4.actions | 160 / 640 | 主责与行动汇总，表外独立原生待办「【主责】 行动内容」 |
+| 8 sec5.sales | 140 / 120 / 300 / 240 | 仅匿名追踪去重新增、有效咨询、非目标与待核、成交与衍生 |
+
+每批按整棵子树拆分，至多 100 个后代。富文本按字素切分，回读拼接全部 run，指纹涵盖人工样式、卡片色板和子块。评级或流量方式切换只请求更新对应卡片和文字，回读不符停止。实机前须在隔离目录验证租户对卡片样式更新、列宽和嵌套的支持。
 
 | 章节 | 规则 |
 |---|---|
@@ -27,7 +42,9 @@ parseHaitun 解析明示标签或单行字段对象，parsePlans 处理同窗订
 
 ## 生成与外发
 
-V4.1 Flash 输出为 JSON 对象。schema 固定 xsj.video-analysis.v2，recommendations 为非空数组，每项必须含 role、action、evidence_id。可选 verdict 对象和 hypotheses 数组中的观察仅含 text、evidence_id。证据来自本片允许集合。validateAiAnalysisOutput 校验成功返回 true，否则抛错。核实事实由服务端另行生成。
+V4.1 Flash 的 video_story_analysis 输出为 JSON 对象。schema 固定 xsj.video-analysis.v2，recommendations 为非空数组，每项必须含 role、action、evidence_id。可选 verdict 对象和 hypotheses 数组中的观察仅含 text、evidence_id。validateAiDossierOutput 与 validateAiAnalysisOutput 共用严格契约。服务端在生成、提交及重放时复核本租户本片同版的四帧与活跃稿，拒绝未知字段、verified_facts、越权指令、敏感文字和资金结论。核实事实由服务端另行生成。
+
+ad_snapshot_extract 仅受理登记的单素材截图，平台和计划必须匹配，字段值为非负安全整数或缺失，保留可见单位和千分比矩形。requiresConfirmation 必须为 true。截图不可直接进入正式档和 06。policy_risk_review 只读取审核激活的 09 与可选 08。风险逐项绑定规则、原文、来源、等级和建议，另做确定性字面匹配。09 不可用时返回 compliancePass=false、blockedReason=BANNED_WORDS_UNAVAILABLE，阻止写回。08 只能给 advisoryOnly 建议。所有结果均无终审权和广告操作权。
 
 buildExternalWritingBrief 接收 videoId 和 skeleton 标签数组。只映射 question、contrast、demonstration、example、summary、next_step 为固定文案，未知项丢弃。返回 referenceId、skeleton、reminders，人工预览后才能外发。自由文本和原始证据不出域。
 

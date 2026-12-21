@@ -9,7 +9,7 @@ function units(n) {
 }
 
 // Round positive rational numbers half up, without binary floating-point ties.
-function ratio(n, d, scale, places) {
+export function ratio(n, d, scale, places) {
   if (units(n) == null || !units(d)) return null
   const divisor = BigInt(d)
   const value = (BigInt(n) * BigInt(scale * 10 ** places) + divisor / 2n) / divisor
@@ -28,11 +28,11 @@ export function calculateMetrics({ spendFen, addPeople, clickPeople, clickCount,
   }
 }
 
-const values = row => Object.fromEntries(counters.map(key => [key, units(row[key])]))
+const values = (row,fields=counters) => Object.fromEntries(fields.map(key => [key, units(row[key])]))
 const validId = id => typeof id === 'string' && id.trim().length > 0
 
 // Return independent series. Never sum lifetime, daily, or overlapping observation windows.
-export function reconcileSnapshots(rows) {
+export function reconcileSnapshots(rows,fields=counters) {
   const groups = new Map()
   const scopes = new Map()
   let duplicates = 0
@@ -51,7 +51,7 @@ export function reconcileSnapshots(rows) {
     const key = JSON.stringify([identity, day])
     if (!groups.has(key)) groups.set(key, { accountId, planId, source, creativeId, day, counterScope, points: new Map() })
     const { points } = groups.get(key)
-    const data = values(row)
+    const data = values(row,fields)
     const point = { ...data, baseline: row.baseline === true }
     if (points.has(time)) {
       if (JSON.stringify(points.get(time)) !== JSON.stringify(point)) throw new Error('Conflicting snapshot')
@@ -66,19 +66,19 @@ export function reconcileSnapshots(rows) {
     const latest = ordered.at(-1)[1]
     const previous = {}
     for (const [, point] of ordered) {
-      for (const key of counters) {
+      for (const key of fields) {
         if (point[key] == null) continue
         if (previous[key] > point[key]) throw new Error('Cumulative rollback: ' + key)
         previous[key] = point[key]
       }
     }
     const delta = {}
-    for (const key of counters) {
+    for (const key of fields) {
       const known = ordered.length > 1 && (first.baseline || first[key] === 0)
         && first[key] != null && latest[key] != null
       delta[key] = known ? latest[key] - first[key] : null
     }
-    series.push({ ...identity, latest: values(latest), delta })
+    series.push({ ...identity, latest: values(latest,fields), delta })
   }
   return { series, duplicates }
 }

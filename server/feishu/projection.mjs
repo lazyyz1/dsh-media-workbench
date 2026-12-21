@@ -13,14 +13,14 @@ export function policyOf({ projectionPolicy,visibilityTier } = {}) {
   return policy
 }
 
-const sensitive = /@|(?:https?|ftp|file|javascript|data):|www|[a-z0-9-]+\.[a-z]{2,}(?:\b|\/)|\/\/|提取码|取件码|访问码|密码|口令|秘钥|密钥|令牌|pass(?:code|word)|pwd|accesscode|token|secret|apikey|bearer|微信号|微信[:=][a-z0-9]|(?:wx|vx)[:=][a-z0-9]|企微号|加微[信:]?[a-z0-9_]|wechat|weixin|手机号?|电话|联系我|客户(?:姓名|资料|原话)|wxid|1[3-9]\d{9}|0\d{9,11}/i
+const sensitive = /@|(?:https?|ftp|file|javascript|data):|www|[a-z0-9-]+\.[a-z]{2,}(?:\b|\/)|\/\/|提取码|取件码|访问码|密码|口令|秘钥|密钥|令牌|pass(?:code|word)|pwd|accesscode|token|secret|apikey|bearer|微信号|微信[:=][a-z0-9]|(?:wx|vx)[:=][a-z0-9]|企微号|加微[信:]?[a-z0-9_]|wechat|weixin|手机号?|电话|联系我|客户(?:姓名|资料|原话)|wxid|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)0[1-9]\d{8,10}(?!\d)/i
 const amount = /[¥$€£]|金额|预算|单价|消耗|空耗|花费|成本|现金|微信豆|人民币|费用|cpm|spend|costper|[0-9零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億]+(?:元|圆|块|角|毛|分錢|分钱)/i
 export function cleanText(value,financial = false,secrets = [],limit = 1500) {
   if (typeof value !== 'string') return null
   const text = value.normalize('NFC').replace(/[\p{Cf}\p{Cc}]/gu,' ').trim()
   const compact = text.normalize('NFKC').replace(/[\s_\-()]/gu,'')
   const tight = compact.replace(/[./:]/g,'')
-  if (!compact || sensitive.test(compact) || sensitive.test(tight) || !financial && amount.test(compact)
+  if (!compact || sensitive.test(compact) || sensitive.test(tight) || !financial && (amount.test(compact) || /targeting/i.test(tight))
     || /(?:sk|cli|app)[-_][a-z0-9]{12,}/i.test(text)
     || secrets.some(key => key && tight.includes(String(key).normalize('NFKC').replace(/[\s._\-()/:]/gu,'')))) return null
   if (text.length > limit) throw new Error('Split long text before syncing')

@@ -9,27 +9,43 @@ import { checkSchema } from './db/migrate.mjs'
 import { paths, sha256, identifier } from '../shared/contracts/office-identity-v1.mjs'
 import { createOfficeVerifier, deny, ServiceError } from './auth/office-verifier.mjs'
 import { exchangeSession, applyEmploymentRevocation, applyGrantChange, audit } from './auth/session-service.mjs'
-import { createAuthorityClient, rejectSpoofed, requireAuthorized, localSession, permissions } from './auth/authorization.mjs'
+import { createAuthorityClient, rejectSpoofed, requireAuthorized, localSession } from './auth/authorization.mjs'
+import { navigationPolicy, objectPolicy } from './auth/object-policy.mjs'
+import { matchWorkflow,workflow } from './routes/workflows.mjs'
+import { createPlaybackAccess } from './storage/playback-access.mjs'
 
 const services = new Map([[paths.exchange, exchangeSession], [paths.revoke, applyEmploymentRevocation],
   [paths.grant, applyGrantChange]])
 
-async function readBytes(req) {
+async function readBytes(req,limit=16384) {
   const chunks = []
   let size = 0
   for await (const chunk of req) {
-    if ((size += chunk.length) > 16384) deny(413, 'BODY_TOO_LARGE')
+    if ((size += chunk.length) > limit) deny(413, 'BODY_TOO_LARGE')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
 }
 
-function scope(db, actor, id, write) {
+function scope(db, actor, id, action, query = {}) {
   const video = db.prepare('SELECT * FROM videos WHERE tenant_id=? AND video_id=?').get(actor.tenantId, id)
   if (!video) deny(404, 'NOT_FOUND')
-  const { domainRoles } = permissions(db, actor, video)
-  if (!domainRoles.length || write && !domainRoles.some(r => r === 'boss' || r === 'ops')) deny(403, 'FORBIDDEN')
-  return video
+  const access = objectPolicy(db, actor, { videoId:id, ...query })
+  if (!access.allowedActions.includes(action)) deny(403, 'FORBIDDEN')
+  return { video, access }
+}
+
+function accessQuery(url, actor) {
+  const query = {}
+  const params = new URLSearchParams(url.slice(url.indexOf('?')+1))
+  if (params.getAll('tenantId').some(value => value !== actor.tenantId)) deny(404,'NOT_FOUND')
+  params.delete('tenantId')
+  for (const [key,value] of params) {
+    if (!['platform','accountId','cutVersionId','publishTaskId'].includes(key) || !identifier(value) || Object.hasOwn(query,key))
+      deny(400,'INVALID_SCOPE')
+    query[key] = value
+  }
+  return query
 }
 
 function enqueue(db, req, videoId, raw) {
@@ -40,7 +56,7 @@ function enqueue(db, req, videoId, raw) {
     deny(400, 'INVALID_SYNC')
   return transaction(db, () => {
     const actor = localSession(req, db)
-    const video = scope(db, actor, videoId, true)
+    const { video } = scope(db, actor, videoId, 'dossier.sync')
     const digest = sha256(raw)
     const prior = db.prepare(`SELECT * FROM outbox_jobs WHERE tenant_id=? AND person_id=? AND idempotency_key=?`)
       .get(actor.tenantId, actor.personId, key)
@@ -67,6 +83,8 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const capabilities = Object.fromEntries(['storage', 'asr', 'ai', 'feishu']
     .map(key => [key, config.capabilities?.[key] === true]))
   const { dbPath, stateDir, officeOrigin } = config
+  const storage = dependencies.storage ?? (capabilities.storage ? config.createStorage?.() : undefined)
+  const playback = createPlaybackAccess()
   const authorityClient = dependencies.authorityClient ?? config.authorityClient ?? createAuthorityClient(config, 'media-api')
   let db = dependencies.db ?? config.db
   const owned = !db && !!dbPath
@@ -110,7 +128,15 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         return send(200, handler({ method, path, jws, rawBody: await readBytes(req) }, { db, verifier }))
       }
       if (req.headers['x-office-assertion']) deny()
-      const match = /^\/media\/api\/v1\/videos\/([A-Z0-9_-]{1,80})\/(summary|dossier\/sync)$/.exec(path)
+      const route = matchWorkflow(method,path)
+      if (route) {
+        const result = await workflow({ req,res,db,storage,playback,officeOrigin,authorityClient,
+          videoPrefix:dependencies.videoPrefix==='TEST-' ? 'TEST-' : '',
+          credentialKeys:dependencies.credentialKeys,credentialKeyVersion:dependencies.credentialKeyVersion },route,readBytes)
+        if (result) send(result.status,result.body)
+        return
+      }
+      const match = /^\/media\/api\/v1\/videos\/([A-Z0-9_-]{1,80})\/(summary|access|dossier\/sync)$/.exec(path)
       const write = method === 'POST' && match?.[2] === 'dossier/sync'
       let raw
       if (write) {
@@ -122,17 +148,21 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       const actor = await requireAuthorized(req, { db, authorityClient, action: write ? 'dossier.sync' : 'media.read',
         sensitive: write })
       if (method === 'GET' && path === '/media/api/v1/me') {
-        const grants = permissions(db, actor)
+        const grants = navigationPolicy(db, actor)
         if (!grants.domainRoles.length) deny(403, 'FORBIDDEN')
         return send(200, { ...actor, ...grants })
       }
-      if (method === 'GET' && match?.[2] === 'summary') {
-        const video = scope(db, actor, match[1], false)
+      if (method === 'GET' && ['summary','access'].includes(match?.[2])) {
+        const inspect = match[2] === 'access'
+        const query = inspect && req.url.includes('?') ? accessQuery(req.url,actor) : {}
+        const { video, access } = scope(db, actor, match[1], 'video.read', query)
+        if (inspect) return send(200, access)
         return send(200, { videoId: video.video_id, version: video.version, totalPlays: video.total_plays })
       }
       if (write) return send(202, enqueue(db, req, match[1], raw))
       send(404, { error: 'not_found' })
     } catch (error) {
+      if (res.headersSent) return res.destroy()
       if (error instanceof ServiceError) return send(error.status, { error: error.message })
       send(503, { error: 'SERVICE_UNAVAILABLE' })
     }

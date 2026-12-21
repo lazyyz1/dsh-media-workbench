@@ -8,7 +8,11 @@
 | 1B | 办公侧提供插件注册、登录、双层 CSRF、服务认证、实时复验、持久事件投递与告警。双仓离线联调，生产入口默认关闭 |
 | 1C | 本仓原生六节写档器，离线故障注入与独立实机脚本。真写、电脑和手机目视均须单独验收 |
 | 1D | 01–10 平铺知识库注册表、canonical 正式档、投流双总账同步、只读规则快照与 v2 连续迁移。仅离线验收，默认无消费者 |
-| 后续 | 完整生产流程、发布与资金账务、FFmpeg 和 ASR 流水线、操作页面与看板 |
+| 2A | v3 独立库、受控提取码、对象授权与只读探查。仅离线验证，不启动外部任务 |
+| 2B | 拍剪交接、剪辑版本、审片、发布、账务候选区与写稿参考 |
+| 2C | 不可变对象、受控分片与回放、持久消费者及本机 FFmpeg 离线验收 |
+| 2D | 剪辑文字稿直喂三任务、费用预占与对账、可选取音、单档及双总账离线闭环 |
+| 后续 | 真实云端、计费凭据与网关联调、操作页面与看板 |
 
 ## 进程
 
@@ -24,7 +28,7 @@ MEDIA_HOST 只接受 127.0.0.1，MEDIA_PORT 为 0 到 65535 的十进制整数�
 
 | 开关 | 对应变量 |
 |---|---|
-| MEDIA_STORAGE_ENABLED | MEDIA_STORAGE_ACCESS_KEY、MEDIA_STORAGE_SECRET_KEY |
+| MEDIA_STORAGE_ENABLED | MEDIA_STORAGE_ACCESS_KEY、MEDIA_STORAGE_SECRET_KEY、MEDIA_STORAGE_BUCKET、MEDIA_STORAGE_REGION |
 | MEDIA_ASR_ENABLED | MEDIA_ASR_API_KEY |
 | MEDIA_AI_ENABLED | MEDIA_AI_API_KEY |
 | MEDIA_FEISHU_ENABLED | MEDIA_FEISHU_APP_ID、MEDIA_FEISHU_APP_SECRET |
@@ -43,8 +47,44 @@ GET /healthz 只报告存活、模式与能力布尔值。未配置也未注入�
 ## 独立迁移与回退
 
 1. 停止访问目标库的进程。确认独立目录和文件所有者，首次部署使用全新空库。已有库先做 SQLite 一致性备份，在隔离路径恢复并核验 integrity_check、foreign_key_check、迁移版本和关键回执。禁止仅复制活跃 WAL 库的主文件。
-2. 设置 MEDIA_DB_PATH 后独立执行 `npm run migrate`。空库依次执行 001、002。已有 v1 库只执行 002，13 张原表保留，新增 8 张 STRICT 表。逐版本独立同步事务，校验连续版本、结构、外键和完整性。失败仅回滚当前版本。旧 dossier_bindings、dossier_blocks、external_receipts 由只读触发器冻结，禁止自动迁移或认领旧双档。文件库使用 WAL、FULL、外键和 5000 ms 忙等待。内存测试使用 SQLite 的 memory 日志。
+2. 设置 MEDIA_DB_PATH 后独立执行 `npm run migrate`。空库依次执行 001、002、003。已有 v1 库执行 002、003，v2 库仅执行 003。表数依次为 13、21、47。逐版本独立同步事务，校验连续版本、逐条建表、索引和触发器定义、外键和完整性。失败仅回滚当前版本。旧 dossier_bindings、dossier_blocks、external_receipts 由只读触发器冻结，禁止自动迁移或认领旧双档。文件库使用 WAL、FULL、外键和 5000 ms 忙等待。内存测试使用 SQLite 的 memory 日志。
 3. 启动 API 后核对两个探针、签名负例和跨租户负例。版本不符、回执不全或目录不可写时停止切换。回退时停写并保留现场，恢复已验证的完整副本及对应程序，重新对账外部结果。新库首次上线失败可切回无库骨架。禁止自动删表或回放未知结果的写请求。
+
+## Batch 2A 数据与授权边界
+
+### v3 业务事实
+
+[003 迁移](../server/db/migrations/003_production_pipeline.mjs) 新增 26 张 STRICT 表，保留 001、002 的表定义和数据。所有业务主键和外键均包含租户。`videos` 继续保存永久片号、项目、业务线、主账号和作品版本。各阶段各自记录状态。未建卡的历史作品仍支持已授权的摘要与写档，不自动补派人员。
+
+| 范围 | 约束与使用方式 |
+|---|---|
+| 作品与稿件 | `video_number_sequences` 按租户、DZ/TG/SS、UTC+8 的 YYMMDD 递增，取号和写入作品须在同一事务，序号至少补足两位。`video_cards` 独立保存指派、母片、单变量、归档与发布策略。排期日期用 YYYY-MM-DD，空值保持 NULL，开剪分钟区间左闭右开。`manuscript_revisions` 保存稿件史，`remake_requests` 追溯母片与子片，`external_brief_exports` 绑定稿件修订、作品版本、脱敏载荷摘要、预览及批准记录。后续导出服务还须执行独立白名单和版本复验。 |
+| 交接与上传 | `shoot_handoffs` 每版独立 handoff_id，旧版先作废再建新版。`upload_sessions` 持久化分片、有效期、会话和授权版本。`cut_versions` 可以先创建空资产引用，再在事务中写入 `media_assets` 并绑定同片同版源片和代理片。已验证的对象版本、摘要、派生关系和规格不可覆盖。回收只记录生命周期，保留历史。 |
+| 文字稿与审片 | `transcript_assets` 同片同版优先使用 editor_upload，doubao_asr 仅在另行启用并获准后兜底，每个剪辑版本最多一条活跃稿。`review_notes` 记录时间码、必改项、处理人及豁免依据。`acting_reviewer_delegations` 绑定受托人三项身份版本与有效期。`approvals` 以版本追加终审决定，锁定同一版两项资产及摘要，按操作人和幂等键去重。 |
+| 发布 | 001 的账号授权没有平台列，`media_platform_accounts` 将租户内 account_id 永久绑定到单个平台。跨平台同名外部账号须分配不同内部 ID。`publish_tasks` 按片、平台和账号唯一，关联终审与源片摘要。`publish_receipt_revisions` 分开记录实际发布人和代填人，修正时追加更高版本，禁止替换、更新或删除。 |
+| 效果与资金 | `performance_snapshots` 按来源、账号、计划、创意和窗口去重。播放、点击、添加人数与次数保留原始值。`financial_metrics` 单独保存整数分、整数豆及方向。未知为 NULL，真实零为 0。exact_video 须有片号，mixed_unattributed 须为空，不均摊。`short_links` 与 `sales_quality_summaries` 只关联匿名归因、汇总数量和来源摘要。入账前还须由业务服务检查基线、冲突、倒退及窗口重叠。 |
+| 费用与任务 | `project_budgets` 以项目和月份约束预占与结算总额。`ai_jobs` 记录批准、预占、提交意图、回读、对账及结算。SUBMIT_UNKNOWN 仅可进入 QUERYING 或 RECONCILIATION_REQUIRED。`ai_cost_ledger` 只追加，预占、释放、结算分别去重。`worker_jobs` 保存输入快照、授权版本、租约代次、磁盘预占、有限尝试次数和死信。离职或授权换代同事务撤销上传、代审和在途任务，已产生提交意图的付费任务保留预占，转入对账。后续消费者仍须在执行前在线复验、核对范围、写入时比对租约代次。 |
+
+### 受控提取码
+
+[凭据库](../server/security/credential-vault.mjs) 仅供服务端调用。部署时显式注入 `createCredentialVault({ db, keys, keyVersion })`，keys 为按版本索引的受控 Map，每项为独立随机生成的 32 字节 Buffer。轮换时保留仍需解密的历史版本，缺失、长度错误或版本未知均拒绝，无默认密钥。
+
+1. 按已验证身份、当前作品派工及最新交接版本核权。交接表只存清理过的 HTTPS 链接和凭据引用。仅原拍摄人可对已提交的交接调用 `write(actor, { objectType: 'shoot_handoff', objectId: handoffId }, passcode)`，返回 credentialId。改链使用新版交接。
+2. `media_credentials` 采用 AES-256-GCM，每次随机 12 字节 IV，认证标签 16 字节。AAD 是按固定顺序对 `[tenantId, credentialId, objectType, objectId, keyVersion]` 做 JSON 编码的 UTF-8 字节。库内另存 AAD 的 SHA-256。替换租户、交接、版本、密文或标签均拒绝。
+3. 仅当前指定剪辑可通过 `read(actor, { objectType, objectId, credentialId }, consume)` 读取当前有效交接。成功提交审计后才向可信同步回调提供短时 Buffer，结束时清零，禁止复制、外传、记日志和自动打开链接。服务无明文返回值，HTTP 无解密入口。`credential_access_audit` 在同一事务内记录 granted 或 denied，失败操作回滚到保存点后提交拒绝审计，审计失败则拒绝交付。禁止更新、删除与替换访问历史。
+
+### 服务端对象授权
+
+`/me` 只供身份展示与导航，沿用顶层 actor 字段和岗位摘要。其 canViewFunds 只表示至少一个范围有资格。每个业务请求必须重新从会话取得主体，调用 [objectPolicy](../server/auth/object-policy.mjs) 取得该对象的 `allowedActions`。客户端传入的角色、旧探查结果和内部阅读权均不能授权。敏感写操作另需在线复验和事务内重查。
+
+| 操作 | 服务端判断 |
+|---|---|
+| 基础范围 | 在职 member 的 employmentEpoch、grantVersion、authzVersion 与当前主体一致。岗位和账号授权须同租户、项目、业务线、有效期和授权版本，作品限定须命中。默认主账号，其他平台账号须命中该作品的真实发布任务，仅开放对应账号范围。 |
+| 拍剪与审片 | 拍摄仅交片、补链。指定剪辑按最新链接接收，接收后上传成片与本人当前版文字稿。最新精剪进入待审状态后，指定审片岗、同版有效代审或 boss/ops 可批注。版本指定人优先于卡片指定人。代审双方均复核当前范围。必改项未关闭时不授予 review.approve。 |
+| 发布与资金 | 领发和执行须同时符合卡片与任务的发布策略、最新有效终审和逐平台账号授权。editor_publish 限指定剪辑，ops_publish 限 boss/ops，mixed 允许两者。资金读、写、确认及入账限有该账号资金权的 boss/ops/media_buyer。admin 无默认权限，任一有效拍摄或剪辑岗位均阻断资金。查询时先隔离资金表，再用 `stripFinancialFields` 按允许字段递归投影。 |
+| 外部操作 | boss/ops 可预览、导出获批参考和触发写档，批准仅限 boss。08 和 09 快照分别检查 rules.08.refresh 与 rules.09.refresh，限持有项目级岗位的 boss/admin。归档或撤权冻结后仅保留获准读取。操作资格不替代载荷审批、目标 ACL 与外部服务开关。 |
+
+本阶段仅提供数据约束、内部凭据库、权限判定和只读接口。COS、ASR、AI、飞书及 Worker 消费均未因迁移启用。
 
 ## 1D 读写边界
 
@@ -66,7 +106,8 @@ GET /healthz 只报告存活、模式与能力布尔值。未配置也未注入�
 
 | 业务接口 | 规则 |
 |---|---|
-| GET /media/api/v1/me | 返回最小主体版本、领域岗位和资金资格。无本地授权返回 403 |
+| GET /media/api/v1/me | 返回最小主体版本、domainRoles、canViewFunds 和 navigation。无本地授权返回 403，不含业务对象或金额 |
+| GET /media/api/v1/videos/:videoId/access | 仅探查当前权限，返回 videoId、projectId、businessLine、accountId、domainRoles、canViewFunds、allowedActions。可用 platform 与 accountId 选择任务账号，cutVersionId、publishTaskId 进一步限定目标。无效会话 401，本租户无该片 404，无权 403 |
 | GET /media/api/v1/videos/:videoId/summary | 返回本租户授权作品的片号、版本与总播放。所有角色均不返回账务 |
 | POST /media/api/v1/videos/:videoId/dossier/sync | 负责人或运营，正文 `{"version":1}`，Idempotency-Key 必填。网关校验浏览器来源与 CSRF 后传精确 Origin 和 X-CSRF-Token，后者为完整 Authorization 头值的 SHA-256 小写十六进制摘要。相同请求返回原任务，冲突 409 |
 
@@ -104,3 +145,96 @@ shared/ 保持纯函数。排期按 UTC+8 本地分钟，区间左闭右开。�
 | 更高版本或离职 | 撤销旧会话及授权、取消在途任务、递增 authz_version 并落回执 |
 
 换票与事件分别使用 exchange- 和 event- 前缀的 kid 及独立 Ed25519 密钥。媒体只配置分开的公钥信任集。API、Worker、网关主体查询与销售代理凭据均须不同。私钥和服务凭据分别放入受控目录（0700），文件权限 0600 或更严，不进 core.env 或员工目录。办公网关只向员工进程传递运行所需的允许项。共用 Unix 用户的旧部署仅靠文件模式无法隔离，启用前需采用独立账户或核准的服务管理器预打开 root 私有文件方式，验证描述符已关闭且员工实际无法读取。Windows 联调不替代 Linux 文件权限及进程隔离验收。
+
+### Batch 2B 生产、文字稿主链路与账务状态机契约
+
+- 所有写路由挂载于 `/media/api/v1/*`，严格校验 `application/json`（拒绝重复 JSON 键与 `Content-Encoding`）、精确 `Origin`、`X-CSRF-Token = sha256(Authorization)`、`Idempotency-Key` 与 `sensitive: true` 实时权威复验；所有网络与异步校验均在 `BEGIN IMMEDIATE` 写锁之前完成。
+- 生产与排期：`POST /videos` 按 `destinationId`（`DZ/TG/SS`）+ UTC+8 日期原子领号；`PATCH /videos/:videoId/schedule` 仅负责人可改且左闭右开防同剪辑冲突；`POST/GET /videos/:videoId/manuscripts` 保留全版本稿件史并拦截密文标签。
+- 拍剪分离交接：`POST /videos/:videoId/handoffs`、`POST /handoffs/batch`（逐片隔离）与 `POST /videos/:videoId/handoffs/:handoffId/accept`；`parseCloudLink` 拆出 `cleanUrl` 后由 `createCredentialVault`（AES-256-GCM）将提取码密文落入 `media_credentials`，补链原子废止旧接收与旧凭据。
+- 成片与剪辑文字稿主链路：`POST /videos/:videoId/cut-reservations`、`POST /videos/:videoId/cuts`、`POST/GET /videos/:videoId/cuts/:cutVersionId/transcript`（`shared/parsers/transcript.mjs` 解析 `.srt/.vtt/.txt`，强绑定 `cut_version_id` 且默认标记 `asrSkipped: true` 跳过云端 ASR）。
+- 精剪审片与双指纹终审：`POST/PATCH .../review-notes`、`POST/DELETE .../delegations`（限时限版代审）、`POST .../approve`（零未解 `must_fix` + `source/proxy` 双资产与双指纹原子锁）、`POST .../revoke-approval`（原子冻结 `video_cards`、`cut_versions` 与待发 `publish_tasks`）。
+- 多账号发布与账务候选区：`POST /videos/:videoId/publish-tasks`、`POST /publish-tasks/:taskId/claim`、`POST /publish-tasks/:taskId/receipt`（只增不改 `publish_receipt_revisions`）；`POST /imports/ad-candidates` 严防科学计数法损坏 ID、昵称认领、公式注入与微信豆/客资口径混用；`POST /imports/ad-candidates/:snapshotId/confirm` 核验累计基线与倒退冲突（`conflict_halted`）；`GET /videos/:videoId/performance` 对无资金权角色不查资金表并经 `stripFinancialFields` 物理剔除金额。
+- 单变量二创与外部写稿参考：`POST /videos/:videoId/remakes` → `approve` → `spawn`；`POST /videos/:videoId/external-briefs/preview` → `approve` → `export` 强绑定作品版本、稿件修订号与摘要，源变更自动 `invalidated` 并返回 `409 BRIEF_STALE`。
+
+## Batch 2C 存储、消费与媒体处理
+
+### 启用与信任边界
+
+沿用 v3 的 47 张表和既有触发器。默认导入、反复 apply 与空配置 Worker 启停均不打开数据库、不写文件、不请求网络、不启动定时器。API 与 Worker 独立注入同一专用媒体库各自的连接。API 启动不迁移数据库。开发和测试显式注入 `createLocalStorageAdapter({ root })`，其目录只放隔离数据，支持分页、故障注入、版本锁定和区间读取。未注入且云能力未启用时，存储路由拒绝执行。
+
+`cos-nodejs-sdk-v5` 以 `3.0.0` 精确锁定在 `optionalDependencies` 和 npm lockfile v3，保留 Cordis 入口对普通依赖和开发依赖均为空的约束。需要云适配时安装锁文件中的可选包。仅 [tencent-cos.mjs](../server/storage/tencent-cos.mjs) 在显式构建时加载 SDK，调用官方签名与 XML 编解码方法。传输由服务端单次 HTTPS 请求负责，默认超时 30 秒，最多 8 个并发请求，支持取消，拒绝重定向，无 SDK 自动重试和主机切换。缺 SDK、密钥、桶、地域或有效对象版本均拒绝，禁止查找默认凭据。配置对象及探针不返回密钥。
+
+`MEDIA_STORAGE_ENABLED=true` 且配置上表四项后，由 `config.createStorage()` 构建。须使用独立服务凭据和开启版本控制的专用桶。仅接受 `https://<BucketName-APPID>.cos.<Region>.myqcloud.com`。可选 `MEDIA_STORAGE_ENDPOINT` 必须与推导值完全一致。同地域智能内网沿用标准源站，拒绝 `cos-internal.*`、HTTP 及任意其他主机。真实地域路由、桶策略及权限须单独验收。
+
+### 上传与回放
+
+路径均以 `/media/api/v1` 为前缀。写入沿用 2B 会话、精确来源、CSRF、幂等键和实时权威复验。除二进制 PUT 外，请求体使用 JSON。存储调用与权威复验在 SQLite 写事务之外，入库时重新检查本地权限、版本和会话状态。
+
+| 路径 | 请求及约束 |
+|---|---|
+| `POST /uploads/sessions` | 输入 `videoId`、`cutVersionId`、`cutVersion`、`expectedSizeBytes`，可带 `videoVersion`、`partSizeBytes`、`assetKind`。仅原交接获指派且已接收的剪辑可对当前未绑定的 `uploaded` 预留版本上传 `source_video`。分片默认 8 MiB，可设 8 至 16 MiB，最多 10000 片。服务端生成 `tenants/<tenant>/videos/<video>/cuts/<cut>/<kind>/<uuid>`，会话 24 小时有效。 |
+| `POST /uploads/sessions/:sessionId/parts` | 输入 `sessionVersion` 和 `partNumbers`，单次最多 8 片，多片文件禁止一次签完。每片有效期最多 60 秒，签名绑定标准桶 Host、对象键、上传 ID、片号和精确 Content-Length，尾片按余数计算。 |
+| `PUT /uploads/sessions/:sessionId/parts/:partNumber/:ticket` | 将原始字节写到返回的 URL，必须提供精确长度。COS 签名中的 q-ak 留在服务端，一次性票据只允许本会话的指定片。请求经 API 中转，部署须计入上传带宽、请求体限制和网关超时。重复请求仅在原键和字节相同时返回已有回执。 |
+| `POST /uploads/sessions/:sessionId/complete` | 输入 `sessionVersion`。忽略客户端 ETag，逐页检查号序、长度和服务端 ETag。先登记 `completing`，仅服务端调用合并。HTTP 200 仍须解析 XML，错误、缺 ETag 或缺版本一律停止并回读。已有有效回执且 HEAD 暂时失败时，原幂等键可重查同版本。无有效回执冻结待核。实际大小与版本一致后，`completed`、审计与 `media.process` 入队在同一事务提交。 |
+| `POST /uploads/sessions/:sessionId/abort` | 输入 `sessionVersion`。主动中止和 `reapExpiredUploadSessions(db,storage,now)` 均先按桶、对象和上传 ID 调用 Abort。清理函数由受控调度显式调用，失败保留现场。 |
+| `GET /uploads/sessions/:sessionId` | 返回本人会话及任务状态，成功后返回源片和代理片编号。剪辑沿用 2B 的 `POST /videos/:videoId/cuts` 绑定双资产并指定审片人，Worker 无批准权。 |
+| `POST /videos/:videoId/cuts/:cutVersionId/playback` | 首签传 `{}`，续签传 `{ "handle": "..." }`。指定剪辑、当前授权审片人或管理岗按原版本复验。绑定主体及任期、片号、剪辑版、代理资产和对象版本。有效期 120 秒，过期后 60 秒内仅可复验续签。旧版永不自动指向新版。 |
+| `GET /playback/:handle`、`HEAD /playback/:handle` | 受控回放仅提供 verified 代理片。支持 200、单字节区间 206、尾部区间及越界 416，HEAD 只返回元信息。按 2 MiB 分块读取，逐块验证版本、区间、长度与本地授权，异常中断响应。 |
+
+短时 PUT 票据和回放句柄仅驻留当前 API 进程，进程重启后须重新申请。多实例需将相关请求路由到同一实例。日志禁止记录票据、句柄和签名 URL。授权变更或离职会取消在途任务并撤销未终结上传，重新入职不能继续旧操作。
+
+资产删除仅有受控服务函数。`requestAssetDeletion` 和 `executeAssetDeletion` 均要求显式批准、当前对象范围的 admin 岗位和在线复验。未归档、保留锁、在审、终审历史、源片或代理片引用、派生依赖、发布、效果证据和在途任务均阻断删除。`pending_delete` 可在 7 天内由 `restorePendingAsset` 恢复。到期复核并登记执行意图后仅删除指定版本，保留资产行和审计。结果未知时冻结待对账。磁盘压力不会触发资产删除。
+
+### Worker 与错峰
+
+显式构造 `createMediaWorker(config, { db, consumerEnabled:true, handlers:{ 'media.process':handler } })` 并调用 `start()`。`handler` 由 `createMediaProcessingHandler({ db,storage,workRoot,ffmpegBin,ffprobeBin })` 创建，`workRoot` 为已存在且独立的可写目录。可单次调用 `runOnce`。默认命令保持空载。`stop()` 停止轮询并等待在途任务完成。
+
+1. 抢占在 `BEGIN IMMEDIATE` 内计算 `availableWorkspace = actualFreeBytes - systemReserveBytes - salesReserveBytes - SUM(running.disk_reserved_bytes)`。实际空间取工作目录所在卷，系统和销售各默认预留 2 GiB。每项预占输入字节、512 MiB 代理、32 MiB 音频、12 × 8 MiB 帧、128 MiB 临时峰值和 64 MiB WAL。默认重任务并发 1。`salesBusy`、可用内存低于 512 MiB、压力达到 0.85 或空间不足均暂停新重任务，轻查询可继续。
+2. UTC+8 左闭右开。21:40 至 22:40 保护切日，阻止重转码和批量抽帧。03:10 至 04:30 保护备份，阻止重转码和全量备份。预计运行区间与保护窗相交即不启动，默认预计 20 分钟，跨午夜同样判断。
+3. 输入快照校验 SHA-256，任务开始和阶段间按 media-worker 服务身份复验任期、授权版本、项目、业务线、账号、交接和剪辑版本。输入摘要与 Multipart ETag 均不能代替文件摘要。失权取消并审计。默认 60 秒租约，每三分之一租期续租。每次领取递增代次与尝试数，写回校验 owner、代次、有效期和快照，受 `fence_worker` 保护。过期任务下次抢占前回收。失败按秒指数退避，最长 300 秒，默认 3 次后进入 `dead_letter`，保留错误码与时间。
+4. 每次外部派生写入前，在有效租约下记录对象编号与内容摘要。重启后已记录的输出须回读原对象并核验全部字节。未知结果不得盲目重传。资产集合、验证回执与成功状态一次提交。未确认对象保留供核对，禁止直接删除。
+
+### FFmpeg 与离线验收
+
+仅用 `execFile` 和参数数组执行受控二进制，子进程环境不继承服务凭据。输入限本地 file 协议、MOV/MP4 或 Matroska/WebM 容器。默认最多 2 线程、4 轨、单边 4096、总像素 4096 × 2160、时长 3600 秒，任务时限 20 分钟。硬体检要求声画流、解码、旋转与时长合格，并对完整字节计算 SHA-256。
+
+`proxy-720p-h264-aac-v1` 按显示方向将短边缩放至 720，长边按比例取偶数，输出 H.264、AAC、yuv420p、零旋转。写入 faststart 后独立解析顶层 Atom 长度，要求 moov 在 mdat 之前，再通过 ffprobe 和解码复验。代理片与候选 JPEG 帧均记录版本、配方、来源与文件摘要。`extractAudio64k` 可单独生成并验收 64 kbps AAC/M4A，不启用 ASR。每任务独立临时目录，成功、失败、撤权均在 finally 清理。
+
+`npm.cmd run check` 排除依赖树。`npm.cmd test` 使用隔离 SQLite、回环 API、本地存储、模拟 COS 响应和本机 ffmpeg/ffprobe。lavfi 现场合成两秒声画视频及旋转样例，无外部素材。缺少工具会直接失败。真实 COS、办公网关转发、生产磁盘与资源阈值另行验收。
+
+## Batch 2D 费用、复盘与单档同步
+
+沿用 v3 表、触发器、工作流写事务和 2C 消费租约。没有新增启动行为。AI、ASR 和飞书默认关闭。下列两个 POST 都在 `/media/api/v1` 下，沿用会话、精确 Origin、CSRF、实时权威复验和 Idempotency-Key。只有同时持有相应范围资金权限的 boss 或 ops 可以操作。响应只返回标识、版本和跳过状态。
+
+| 路径 | 请求与约束 |
+|---|---|
+| `/projects/:projectId/ai-budget` | businessLine、accountId、budgetMonth（YYYY-MM）、budgetFen、version。项目级授权，初建 version=0，后续须匹配当前版本。预占和结算也推进预算版本。额度不能低于已结算与在途之和。用 GET 同路径追加 `/:businessLine/:accountId/:budgetMonth` 实时复验后读取额度、在途、已结算及版本 |
+| `/videos/:videoId/cuts/:cutVersionId/ai-jobs` | videoVersion、cutVersion、budgetMonth、tasks。每项含 task、estimatedFen、approvedLimitFen。按 UTC+8 当月审批并在同一事务写入 ai_jobs、worker_jobs 和审计。可传已确认单片日窗 snapshotId 和匿名 salesSummaryId |
+
+1. `video_story_analysis` 与 `policy_risk_review` 成组审批。只有缺稿才允许同时批准 `doubao_asr`。截图任务 `ad_snapshot_extract` 可以独立或随组运行，ad 包含 assetId、platform、planId、creativeId、businessDate，仅接受已授权同版 ad_screenshot 和明确的单素材日窗。审核前由业务方确认外发范围及图片无敏感内容。
+2. 生成的 worker_job_id 绑定租户、员工、任期、岗位授权版本、项目、业务线、主账号和作品版本。输入快照仅保存任务与证据引用、指纹、剪辑版、稿件和规则版本等。工作流响应的 jobs 给出各独立费用单号。任务按原键重放，参数变化拒绝。禁止用新幂等键自动补单。
+3. 截图只通过 2B 候选导入写入 performance_snapshots 和 financial_metrics，由持权人员使用既有确认接口裁决。首次无已确认日窗时只写 05、03。确认后可在同一审批端点提交空 tasks、reuseWorkerJobId（首次成功任务）、snapshotId 和未变的版本字段。仅同一授权人及相同证据、稿件和规则可重用原分析。表格投影版本单独递增，无需修改文字稿或再次购买模型服务。
+4. 03 的发布日期取同版发布回执，缺失时写 null。06 只取逐笔授权的单片已确认 daily 来源，不将累计值、候选或混投写入日账。同日多计划时不把整片去重新增算给单个计划。现金分与微信豆分均已知时才汇总，缺失的展示次数不拿付费播放替代。同步进入 partial 或未知状态时停止后续步骤并保留原绑定和回执。详见[版式与写回契约](dossier-v2-contract.md)。
+
+### 费用预占与对账
+
+[费用服务](../server/ai/cost-ledger.mjs) 用 BEGIN IMMEDIATE 串行核对估价、任务批准上限和月余额。reserve 为 debit，按项目月份增加 reserved_fen。每笔提交先持久化唯一 provider_job_id，只有本次成功新建意图的执行者能调用付费提交。
+
+```text
+APPROVED → BUDGET_RESERVED → SUBMIT_INTENT_RECORDED
+  → SUBMITTED / SUBMIT_UNKNOWN → QUERYING / RECONCILIATION_REQUIRED
+  → SUCCEEDED / FAILED / CANCELLED → SETTLED
+```
+
+- 原任务重启继续使用原 SQLite 账本。丢包、超时、模型不符和不确定计费保留预占。豆包只查原单。同步聊天接口丢失响应后用原请求号和 queryOnly=true 查询独立计费回执，证据不足则冻结对账。即使费用已核清，也不得凭账单重建缺失的分析或写档。技术 retryable 不授权付费。权威拒绝或离职取消未提交任务，已有提交意图进入对账，服务端核实后才能结算。
+- 部署方注入受信只读 `readCharge({requestId,jobId,model,signal,...})`，10 秒超时，必须返回匹配 requestId、confirmed=true、outcome 和 settledFen。不得从模型输出推算实际扣费。成功后原子转实耗、释放差额并提交已验证结果。只有 FAILED 或 CANCELLED 且 uncharged=true、settledFen=0 才全退。结算及释放分别唯一，确认冲突或超限保留原账。人工对账走同一受控服务的 settle，禁止通过浏览器或模型声明账单。
+- 金额只进费用表。审计保存模型、证据、状态与摘要。通过校验的非账务模型结果保存在服务专有 workRoot 下的不可覆盖 .result 文件，SQLite 保存摘要并在重试时复核。文件与数据库一起备份、限制服务账户访问，缺失或不符拒绝重放，禁止重新计费。
+
+### 受控执行与媒体取源
+
+- 对准备写档的片，显式构建 `createMediaProcessingHandler({db,storage,workRoot,dossierFrames:true})` 获取四帧，保留原 JPEG 版本和时间。飞书前由本机 FFmpeg 转 PNG。仅在需要准备兜底音轨时另传 audio64k=true，登记专用 AAC/M4A 派生资产。媒体预处理不会调用 ASR。
+- 剪辑上传 SRT、VTT 或 TXT 后，核对活跃来源、指派、版本、上传回执、正文 SHA-256、分段和时长。TXT 保留未知时间。存在剪辑稿直接 asrSkipped=true，不预占转写费。损坏、过期或冒用稿件拒绝处理。无稿才允许已批准的 `volc.seedasr.auc`，使用同一请求号调用 bigmodel/submit 和 bigmodel/query。
+- `createAsrSource({db,storage,authorityClient,origin})` 的 handle 仅挂载到显式配置的 HTTPS 取音网关，禁记请求路径、完整 URL 与凭据，禁止代理探针或内部接口。独立 256 位随机凭据只在内存登记 SHA-256，最长 15 分钟，限 2 并发、128 次请求、3 倍音频字节。仅允许 GET、HEAD 和单区间，按不可变对象版本分块读，每次复核在职与任务范围。多次拉取须路由到同一进程，重启丢失凭据后只查原单。
+- `loadConfig` 只按各自 MEDIA 开关及专有密钥提供 createAI、createASR 工厂。DeepSeek 请求模型固定 deepseek-flash，接口为 /v1/chat/completions，支持纯文本与最多四图，JSON 对象返回并核验模型名。固定 HTTPS 域名、禁重定向、每客户端最多四并发，响应流按字节限制。供应商错误正文不入日志。
+- 显式向 `createMediaWorker` 的 handlers 注册 `'dossier.sync':createDossierPipeline({db,storage,workRoot,config,ai,asr,readCharge,client,schemas,approvedOrigins,assertAcl})`。schemas 按 03 和 06 提供已批准元数据，assertAcl 逐次验证目标的企业读者范围。每阶段复核租约、权威与证据，规则变化或风险命中中止外写并审计。独立 1D outbox 入口不构成付费批准。
+- 默认测试只使用隔离 SQLite、回环 HTTP、真实本机 FFmpeg、合成素材与注入式模拟供应商。实机前另验模型名称与多图支持、供应商鉴权和账单、取音网关、飞书卡片更新能力、企业 ACL、双表字段与电脑及手机视觉效果。
