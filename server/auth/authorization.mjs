@@ -1,7 +1,39 @@
 import { AuthorityCheckRequestV1, AuthorityCheckResultV1, sha256 } from '../../shared/contracts/office-identity-v1.mjs'
+import { openSync, closeSync, fstatSync, readFileSync, constants } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { deny } from './office-verifier.mjs'
 import { transaction } from '../db/connection.mjs'
 import { audit } from './session-service.mjs'
+
+export function createAuthorityClient(config, service) {
+  const url = URL.parse(config.authorityUrl)
+  const file = service === 'media-api' ? config.apiAuthorityFile
+    : service === 'media-worker' ? config.workerAuthorityFile : undefined
+  if (!url || url.username || url.password || url.search || url.hash ||
+    !(url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')
+    || !file || !isAbsolute(file)) return
+  return { async checkAuthorization(query, { signal } = {}) {
+    const deadline = AbortSignal.timeout(2500)
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    let secret
+    try {
+      const info = fstatSync(fd)
+      if (!info.isFile() || info.nlink !== 1 || info.size > 257 ||
+        process.platform !== 'win32' && (info.mode & 0o077)) unavailable()
+      secret = readFileSync(fd, 'utf8').trim()
+    } finally { closeSync(fd) }
+    if (!/^[A-Za-z0-9_-]{32,256}$/.test(secret)) unavailable()
+    const response = await fetch(url, { method: 'POST', redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      headers: { 'content-type': 'application/json', 'x-office-service': service, authorization: 'Bearer ' + secret },
+      body: JSON.stringify(AuthorityCheckRequestV1(query)) })
+    if (response.status !== 200) {
+      await response.body?.cancel()
+      unavailable()
+    }
+    return AuthorityCheckResultV1(await response.json())
+  } }
+}
 
 export function rejectSpoofed(headers) {
   if (Object.keys(headers).some(h => /^(cookie|forwarded|x-forwarded-.*|x-media-.*|x-office-identity|x-user-id|x-role|x-employment-epoch|x-service-token)$/i.test(h)))

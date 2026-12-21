@@ -1,9 +1,10 @@
 import { FULL,SAFE,assertWritable,validateTarget } from '../server/feishu/kb-targets.mjs'
-import { checkAuthority, permissions } from '../server/auth/authorization.mjs'
+import { loadConfig } from '../server/config.mjs'
+import { createAuthorityClient, checkAuthority, permissions } from '../server/auth/authorization.mjs'
 import { deny } from '../server/auth/office-verifier.mjs'
 
 // Inject this guard into the sync engine. Starting a Worker never claims a job.
-export function createDossierJobGuard({ db, tenantId, jobId, authorityClient, assertAcl }) {
+export function createDossierJobGuard({ db, tenantId, jobId, config, authorityClient = createAuthorityClient(config ?? loadConfig(), 'media-worker'), assertAcl }) {
   function local({ actor, videoId, version, dossierKind, projectionPolicy, binding, target, action }) {
     const job = db.prepare(`SELECT j.person_id personId,j.employment_epoch employmentEpoch,
       j.grant_version grantVersion,j.authz_version authzVersion,p.plugin_roles access

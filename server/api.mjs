@@ -9,7 +9,7 @@ import { checkSchema } from './db/migrate.mjs'
 import { paths, sha256, identifier } from '../shared/contracts/office-identity-v1.mjs'
 import { createOfficeVerifier, deny, ServiceError } from './auth/office-verifier.mjs'
 import { exchangeSession, applyEmploymentRevocation, applyGrantChange, audit } from './auth/session-service.mjs'
-import { rejectSpoofed, requireAuthorized, localSession, permissions } from './auth/authorization.mjs'
+import { createAuthorityClient, rejectSpoofed, requireAuthorized, localSession, permissions } from './auth/authorization.mjs'
 
 const services = new Map([[paths.exchange, exchangeSession], [paths.revoke, applyEmploymentRevocation],
   [paths.grant, applyGrantChange]])
@@ -22,17 +22,6 @@ async function readBytes(req) {
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
-}
-
-function authority(url) {
-  if (!url) return
-  return { async checkAuthorization(data, { signal }) {
-    const response = await fetch(url, { method: 'POST', signal, redirect: 'error',
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
-    if ([401,403].includes(response.status)) return { status: 'INVALID' }
-    if (!response.ok) return { status: 'UNAVAILABLE' }
-    return response.json()
-  } }
 }
 
 function scope(db, actor, id, write) {
@@ -78,7 +67,7 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const capabilities = Object.fromEntries(['storage', 'asr', 'ai', 'feishu']
     .map(key => [key, config.capabilities?.[key] === true]))
   const { dbPath, stateDir, officeOrigin } = config
-  const authorityClient = dependencies.authorityClient ?? config.authorityClient ?? authority(config.authorityUrl)
+  const authorityClient = dependencies.authorityClient ?? config.authorityClient ?? createAuthorityClient(config, 'media-api')
   let db = dependencies.db ?? config.db
   const owned = !db && !!dbPath
   const mode = db || dbPath ? 'database' : 'skeleton'

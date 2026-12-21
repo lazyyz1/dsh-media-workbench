@@ -26,6 +26,7 @@ export function loadConfig(env = process.env) {
   const config = { host, port, capabilities }
   for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR',
     feishuSpaceId: 'FEISHU_SPACE_ID', feishuParentNodeToken: 'FEISHU_PARENT_NODE_TOKEN',
+    apiAuthorityFile: 'API_AUTHORITY_FILE', workerAuthorityFile: 'WORKER_AUTHORITY_FILE',
     authorityUrl: 'AUTHORITY_URL', officeOrigin: 'OFFICE_ORIGIN' })) {
     const value = env['MEDIA_' + suffix]
     if (!value) continue
@@ -48,5 +49,6 @@ export function loadConfig(env = process.env) {
       } catch { throw new Error('Invalid trusted keys') }
     }
   }
+  if (config.apiAuthorityFile && config.workerAuthorityFile) throw new Error('Configure only this service identity')
   return Object.freeze(config)
 }

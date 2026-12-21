@@ -5,7 +5,7 @@
 | 批次 | 责任与验收边界 |
 |---|---|
 | 1A | 本仓原生 Node.js 24 持久化、身份验证、事件接收、权限与最小 HTTP API |
-| 1B | 办公侧另行完成插件注册、登录、来源及 CSRF 验证、服务间认证、实时复验、持久事件投递与告警。上线前须完成联合负例测试 |
+| 1B | 办公侧提供插件注册、登录、双层 CSRF、服务认证、实时复验、持久事件投递与告警。双仓离线联调，生产入口默认关闭 |
 | 1C | 本仓原生六节写档器，离线故障注入与独立实机脚本。真写、电脑和手机目视均须单独验收 |
 | 1D | 01–10 平铺知识库注册表、canonical 正式档、投流双总账同步、只读规则快照与 v2 连续迁移。仅离线验收，默认无消费者 |
 | 后续 | 完整生产流程、发布与资金账务、FFmpeg 和 ASR 流水线、操作页面与看板 |
@@ -73,3 +73,34 @@ GET /healthz 只报告存活、模式与能力布尔值。未配置也未注入�
 敏感动作即时 POST AuthorityCheckRequestV1。结果只接受单字段 status。VALID 后再验本地权限，INVALID 清理对应会话，UNAVAILABLE、超时、格式错误或无客户端均返回 503 SERVICE_UNAVAILABLE。无历史授权宽限。
 
 shared/ 保持纯函数。排期按 UTC+8 本地分钟，区间左闭右开。交接按 rawVersion，share.passcode 只在受控内存中使用，禁止直接投影交接对象。
+
+### Batch 1B 办公准入和回跳
+
+办公 Core 与办公网关均须显式设置 `OFFICE_MEDIA_ENABLED=true`。默认值为 `false`，关闭时不发票、不启动个人实例。办公域只代理 `/media` 和 `/media/*` 到网关，拒绝外网探针、内部接口及媒体 WebSocket。电脑扫码、手机同窗飞书授权继续使用办公登录，回跳只允许本地业务路径，查询串随目标保留。网关对未登录文档返回 401 和办公登录入口。当前入口页只展示登录结果和岗位查询，完整业务 UI 另行验收。
+
+公司管理员在办公端维护独立准入。只有显式 member 能够换票。access_admin 和 board_reader 均不能单独进入。读写媒体对象还要求媒体库中独立的领域岗位与账号授权。销售停岗不会改变任期或媒体角色。首次任职周期为 0，后续取公司复职 enable 事件序号，复职须重新授权。岗位变更追加 grantVersion，提交操作者、时间、角色集合及出站事件。
+
+每次请求都向 Core 的 `GET /internal/office/v1/media/principal` 复验。网关使用独立 office-gateway 服务凭据及唯一的 sales_workbench Cookie。Core 只返回 OfficePrincipalV1。未登录或失效返回 401，缺少 member 返回 403，不可用、超时或异常返回 503。媒体请求完全绕开销售宽限缓存。网关短票绑定租户、人员、sessionId、sessionVersion、employmentEpoch、grantVersion 和角色，最长 60 秒。办公登出撤销当前 Cookie 和对应票据缓存，提升该员工的会话版本。其他仍有效的办公登录下次访问重新换票。原始会话标识不会离开办公侧。
+
+### 双层 CSRF 与实时复验
+
+1. 浏览器只持有办公 HttpOnly Cookie 以及网关生成的防伪证明。页面 meta csrf-token 或读取响应头 X-CSRF-Token 提供与身份和版本绑定的证明。写入要求该请求头、精确办公 Origin 及有效办公会话同时成立。拒绝外来 Authorization、X-Office-* 等身份头。
+2. 网关另建请求，内部 Authorization 为短会话 Bearer，Origin 为已配置的办公源。写入的 X-CSRF-Token 为完整 Authorization 的 SHA-256。浏览器 Cookie、外来身份头和第一层证明均不转发。响应不透传上游头和 Cookie，禁止返回内部令牌。
+3. API 和 Worker 分别配置 `MEDIA_API_AUTHORITY_FILE` 或 `MEDIA_WORKER_AUTHORITY_FILE`，仅一项，绝对路径。两者通过 `MEDIA_AUTHORITY_URL` 调用 `POST /internal/office/v1/authority-check`。请求带独立服务 Bearer 和 X-Office-Service（media-api 或 media-worker），禁止重定向。凭据为各自独立生成的 32 字节随机值的 base64url 编码。传输超时 2500 毫秒。服务身份缺失或不匹配返回 401，浏览器来源或 Cookie 被拒绝。身份认证故障、非 200、畸形回执和超时在调用侧均按不可用处理。
+4. AuthorityCheckRequestV1 仍严格要求 tenantId、personId、employmentEpoch、pluginId、grantVersion、action 六个字段。Core 实时核对在职任期、member 和准入版本，只返回单字段 status。Worker 在实际执行前使用独立凭据复核，随后重查本地权限和任务版本。
+
+### 事件顺序、重放及隔离
+
+离职、岗位变更与对应出站事件同事务。独立异步投递循环只在事务外访问回环 API。持久化回执前宕机可按原始字节和新 JTI 重投。连续三次失败触发告警，退避从 1 秒递增至 5 分钟。语义冲突立即告警并暂停自动重试。办公服务的本地管理对象提供 `replayOfficeEvent(eventId)`，只将未签收的指定事件重新置为待投递，不向浏览器开放。
+
+| 当前投影与事件 | 处理结果 |
+|---|---|
+| 同租户、同 eventId 和摘要 | 返回原回执，同 ID 不同摘要返回 409 EVENT_CONFLICT |
+| 旧任期 | 200 ignored_stale_epoch，只记回执与审计 |
+| 已离职同任期再变岗 | 409 EPOCH_REVOKED，不恢复身份 |
+| 同任期的旧准入版本 | 200 ignored_stale_grant，保留较新授权 |
+| 同版本且角色集合相同 | 200 already_converged，保留换票已创建的会话和领域授权 |
+| 同版本角色冲突 | 409 GRANT_CONFLICT |
+| 更高版本或离职 | 撤销旧会话及授权、取消在途任务、递增 authz_version 并落回执 |
+
+换票与事件分别使用 exchange- 和 event- 前缀的 kid 及独立 Ed25519 密钥。媒体只配置分开的公钥信任集。API、Worker、网关主体查询与销售代理凭据均须不同。私钥和服务凭据分别放入受控目录（0700），文件权限 0600 或更严，不进 core.env 或员工目录。办公网关只向员工进程传递运行所需的允许项。共用 Unix 用户的旧部署仅靠文件模式无法隔离，启用前需采用独立账户或核准的服务管理器预打开 root 私有文件方式，验证描述符已关闭且员工实际无法读取。Windows 联调不替代 Linux 文件权限及进程隔离验收。

@@ -41,7 +41,13 @@ test('先离职后换票、乱序调岗、岗位移除及版本冲突', t => {
   const result = change(event)
   assert.equal(result.revokedSessions, 1)
   assert.deepEqual(change(event), result)
-  assert.throws(() => change({ grantVersion: 3 }), { status: 409 })
+  const late = { eventId: 'late-grant', grantVersion: 3, roles: ['board_reader'] }
+  const ignored = change(late)
+  assert.deepEqual(ignored, { eventId: late.eventId, employmentEpoch: 1, status: 'ignored_stale_grant' })
+  assert.deepEqual(change(late), ignored)
+  assert.deepEqual({ ...db.prepare('SELECT grant_version,plugin_roles FROM media_principals WHERE person_id=?').get('P-test') },
+    { grant_version: 4, plugin_roles: '[]' })
+  assert.throws(() => change({ ...late, roles: [] }), /EVENT_CONFLICT/)
   assert.throws(() => change({ ...event, grantVersion: 5 }), { status: 409 })
   for (const grantVersion of [1,4]) assert.throws(() => exchangeSession(signed(undefined, { grantVersion }), ctx), { status: 403 })
   change({ eventType: 'office.plugin-grant-changed', roles: ['member'], grantVersion: 5 })
@@ -118,4 +124,20 @@ test('事务写回执失败时完整回滚，文件库重启后保留撤权和�
     assert.throws(() => exchangeSession(proof,{ db,verifier }),/REPLAY/)
     assert.throws(() => exchangeSession(signed(),{ db,verifier }),{ status: 403 })
   } finally { db.close() }
+})
+
+test('换票先到同版本按集合收敛，冲突或离职后变岗均不能改写授权', t => {
+  const ctx = setup(t)
+  const { db, signed } = ctx
+  const pluginRoles = ['board_reader','member']
+  const { token } = exchangeSession(signed(paths.exchange,{ pluginRoles }),ctx)
+  ctx.grants()
+  const change = patch => applyGrantChange(signed(paths.grant, { eventType: 'office.plugin-grant-changed',
+    roles: [...pluginRoles].reverse(), grantVersion: 1, ...patch }),ctx)
+  assert.equal(change().status,'already_converged')
+  assert.throws(() => change({ roles: ['member'] }),/GRANT_CONFLICT/)
+  assert.equal(localSession({ headers: { authorization: 'Bearer ' + token } },db).authzVersion,1)
+  assert.equal(applyEmploymentRevocation(signed(paths.revoke),ctx).invalidatedGrants,2)
+  assert.throws(() => change({ grantVersion: 3 }),/EPOCH_REVOKED/)
+  assert.equal(db.prepare('SELECT employment_status FROM media_principals').get().employment_status,'revoked')
 })

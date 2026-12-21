@@ -73,12 +73,15 @@ function applyEvent(request, { db, verifier, now = Date.now() }, path) {
     consume(db, claims)
     const old = current(db, event)
     const result = { eventId, employmentEpoch, status: 'applied' }
+    const same = old?.employment_epoch === employmentEpoch
+    const revoke = path === paths.revoke
     if (old?.employment_epoch > employmentEpoch) result.status = 'ignored_stale_epoch'
-    else {
-      const same = old?.employment_epoch === employmentEpoch
-      const revoke = path === paths.revoke
-      if (!revoke && same && (old.employment_status !== 'active' || grantVersion <= old.grant_version))
-        deny(409, 'STALE_GRANT')
+    else if (!revoke && same && old.employment_status !== 'active') deny(409, 'EPOCH_REVOKED')
+    else if (!revoke && same && grantVersion < old.grant_version) result.status = 'ignored_stale_grant'
+    else if (!revoke && same && grantVersion === old.grant_version) {
+      if (roles(event.roles) !== old.plugin_roles) deny(409, 'GRANT_CONFLICT')
+      result.status = 'already_converged'
+    } else {
       Object.assign(result, invalidate(db, event, now))
       project(db, event, revoke ? 'revoked' : 'active', revoke ? (same ? old.grant_version : 0) : grantVersion,
         (old?.authz_version ?? 0) + 1, revoke ? [] : event.roles, same ? old.session_version : 0)
