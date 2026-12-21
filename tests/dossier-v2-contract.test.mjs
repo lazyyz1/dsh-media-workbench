@@ -13,8 +13,8 @@ const { analysis } = sample
 test('六章节、二十锚点、不可变老板备注与双模板写入白名单', () => {
   assert.equal(sections.length, 6)
   assert.deepEqual(anchors.map(a => a.id), [
-    'top.verdict', 'top.kpi.spend', 'top.kpi.leads', 'top.kpi.clicks', 'top.kpi.sales', 'top.identity',
-    'sec1.chart', 'sec1.funnel', 'sec1.targeting', 'sec2.frames', 'sec2.story', 'sec3.craft',
+    'top.verdict', 'top.kpi.slot1', 'top.kpi.slot2', 'top.kpi.slot3', 'top.kpi.slot4', 'top.identity',
+    'sec1.chart', 'sec1.funnel', 'sec1.profile', 'sec2.frames', 'sec2.story', 'sec3.craft',
     'sec4.formula', 'sec4.actions', 'sec5.sales', 'sec5.derivatives', 'sec6.transcript',
     'sec6.evidence', 'sec6.workflow', 'protected.boss_note',
   ])
@@ -27,7 +27,9 @@ test('六章节、二十锚点、不可变老板备注与双模板写入白名�
     assert.equal(spec.writable.includes('protected.boss_note'), false)
     assert.throws(() => spec.writable.push('protected.boss_note'), TypeError)
     assert.equal(spec.metrics.includes('spendFen'), mode === 'paid')
-    assert.equal(spec.writable.includes('top.kpi.spend'), mode === 'paid')
+    assert.equal(spec.writable.includes('top.kpi.spend'), false)
+    assert.equal(spec.writable.filter(k => k.startsWith('top.kpi.slot')).length,4)
+    assert.equal(spec.writable.length,19)
   }
 })
 

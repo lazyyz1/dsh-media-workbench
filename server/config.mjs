@@ -1,3 +1,5 @@
+import { spaceId } from './feishu/kb-targets.mjs'
+
 function portNumber(raw) {
   if (!['string', 'number'].includes(typeof raw) || !/^(0|[1-9]\d{0,4})$/.test(raw) || Number(raw) > 65535)
     throw new Error('Invalid MEDIA_PORT')
@@ -33,7 +35,7 @@ export function loadConfig(env = process.env) {
         || !(url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')
         || key === 'officeOrigin' && url.origin !== value) throw new Error('Invalid MEDIA_' + suffix)
     }
-    config[key] = value
+    config[key] = key === 'feishuSpaceId' ? spaceId(value) : value
   }
   for (const [key, suffix] of [['trustedExchangeKeys','EXCHANGE'], ['trustedEventKeys','EVENT']]) {
     const raw = env['MEDIA_TRUSTED_' + suffix + '_KEYS_JSON']

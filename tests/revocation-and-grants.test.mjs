@@ -1,3 +1,4 @@
+import { directories,FULL } from '../server/feishu/kb-targets.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setup, listen } from './support/office.mjs'
@@ -69,11 +70,14 @@ test('任务关闭浏览器后仍实时复核任职、版本、范围与目录 A
   grants()
   db.exec("INSERT INTO outbox_jobs VALUES('test-a','P-test',1,1,1,'job','TEST-DEMO-001',1,'dossier.sync','key','hash','pending',0)")
   const tenantId = 'test-a'
-  const context = { actor: { tenantId,personId: 'P-test' }, videoId: 'TEST-DEMO-001', version: 1, visibilityTier: 'full',
-    target: { tenantId,visibilityTier: 'full' }, action: 'dossier.sync' }
+  const context = { actor: { tenantId,personId: 'P-test' }, videoId: 'TEST-DEMO-001', version: 1, dossierKind: 'canonical',projectionPolicy: FULL,
+    target: { tenantId,...directories.duanzong_b }, action: 'dossier.sync' }
   const guard = extra => createDossierJobGuard({ db, tenantId, jobId: 'job', assertAcl: () => true,
     authorityClient: { checkAuthorization: () => ({ status: 'VALID' }) }, ...extra })
   assert.ok(await guard()(context))
+  for (const patch of [{ dossierKind: 'full' },{ projectionPolicy: 'unknown' },
+    { target: { ...context.target,parentNodeToken: 'test-other' } }])
+    await assert.rejects(guard()({ ...context,...patch }),{ status: 403 })
   await assert.rejects(guard({ authorityClient: undefined })(context),{ status: 503 })
   await assert.rejects(guard({ assertAcl: () => false })(context),{ status: 403 })
   await assert.rejects(guard()({ ...context, version: 2 }),{ status: 403 })

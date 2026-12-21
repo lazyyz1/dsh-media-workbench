@@ -1,17 +1,28 @@
+import { FULL,SAFE,assertWritable,validateTarget } from '../server/feishu/kb-targets.mjs'
 import { checkAuthority, permissions } from '../server/auth/authorization.mjs'
 import { deny } from '../server/auth/office-verifier.mjs'
 
 // Inject this guard into the sync engine. Starting a Worker never claims a job.
 export function createDossierJobGuard({ db, tenantId, jobId, authorityClient, assertAcl }) {
-  function local({ actor, videoId, version, visibilityTier, target, action }) {
+  function local({ actor, videoId, version, dossierKind, projectionPolicy, binding, target, action }) {
     const job = db.prepare(`SELECT j.person_id personId,j.employment_epoch employmentEpoch,
       j.grant_version grantVersion,j.authz_version authzVersion,p.plugin_roles access
       FROM outbox_jobs j JOIN media_principals p USING(tenant_id,person_id,employment_epoch,grant_version,authz_version)
       WHERE j.tenant_id=? AND j.job_id=? AND j.video_id=? AND j.video_version=? AND j.action='dossier.sync'
       AND j.status IN ('pending','running','retry') AND p.employment_status='active'`).get(tenantId,jobId,videoId,version)
     if (actor.tenantId !== tenantId || actor.personId !== job?.personId || !job || action !== 'dossier.sync'
-      || !JSON.parse(job.access).includes('member') || target.tenantId !== tenantId || target.visibilityTier !== visibilityTier)
+      || !JSON.parse(job.access).includes('member') || target.tenantId !== tenantId || dossierKind !== 'canonical')
       deny(403,'JOB_FORBIDDEN')
+    try {
+      validateTarget(db,target,videoId,projectionPolicy)
+      if (binding) {
+        assertWritable(db,binding.node_token,binding.document_id)
+        if (binding.tenant_id !== tenantId || binding.video_id !== videoId || binding.dossier_kind !== dossierKind
+          || binding.projection_policy !== projectionPolicy || binding.destination_id !== target.destinationId
+          || binding.space_id !== target.spaceId || binding.parent_node_token !== target.parentNodeToken
+          || binding.acl_policy_version !== target.aclPolicyVersion) deny(403,'JOB_FORBIDDEN')
+      }
+    } catch { deny(403,'JOB_FORBIDDEN') }
     const video = db.prepare('SELECT * FROM videos WHERE tenant_id=? AND video_id=? AND version=?')
       .get(tenantId,videoId,version)
     if (!video) deny(409,'VERSION_CONFLICT')
@@ -19,7 +30,7 @@ export function createDossierJobGuard({ db, tenantId, jobId, authorityClient, as
       grantVersion: job.grantVersion, authzVersion: job.authzVersion }
     const grants = permissions(db,principal,video)
     if (!grants.domainRoles.some(r => r === 'boss' || r === 'ops') ||
-      !(visibilityTier === 'sanitized' || visibilityTier === 'full' && grants.canViewFunds)) deny(403,'JOB_FORBIDDEN')
+      !(projectionPolicy === SAFE || projectionPolicy === FULL && grants.canViewFunds)) deny(403,'JOB_FORBIDDEN')
     return principal
   }
   return async context => {

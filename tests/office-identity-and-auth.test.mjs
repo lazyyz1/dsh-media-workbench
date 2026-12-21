@@ -113,9 +113,10 @@ test('只解析显式配置，公钥配置可用且拒绝非法地址', t => {
   const keys = pair => JSON.stringify({ test: pair.publicKey.export({ type: 'spki', format: 'pem' }) })
   const config = loadConfig({ MEDIA_DB_PATH: 'test.sqlite', MEDIA_STATE_DIR: '.', MEDIA_AUTHORITY_URL: 'https://example.invalid/check',
     MEDIA_TRUSTED_EXCHANGE_KEYS_JSON: keys(ctx.gateway), MEDIA_TRUSTED_EVENT_KEYS_JSON: keys(ctx.event),
-    MEDIA_FEISHU_SPACE_ID: 'test-space', MEDIA_FEISHU_PARENT_NODE_TOKEN: 'test-parent' })
+    MEDIA_FEISHU_SPACE_ID: '1000000000000000001', MEDIA_FEISHU_PARENT_NODE_TOKEN: 'test-parent' })
   assert.ok(createOfficeVerifier(config))
-  assert.equal(config.feishuSpaceId, 'test-space')
+  assert.throws(() => loadConfig({ MEDIA_FEISHU_SPACE_ID: 'test-space' }))
+  assert.equal(config.feishuSpaceId, '1000000000000000001')
   assert.throws(() => loadConfig({ MEDIA_AUTHORITY_URL: 'http://example.invalid' }))
   assert.throws(() => loadConfig({ MEDIA_TRUSTED_EVENT_KEYS_JSON: '[]' }))
 })

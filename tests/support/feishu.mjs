@@ -1,3 +1,6 @@
+import { validateIsolation } from '../../server/feishu/kb-targets.mjs'
+export const isolation = { spaceId: '1000000000000000001',parentNodeToken: 'test-parent',
+  parentObjectToken: 'test-parent-doc',archiveNodeToken: 'test-archive' }
 import assert from 'node:assert/strict'
 import { FeishuClientError } from '../../server/feishu/feishu-client.mjs'
 import { textField } from '../../server/feishu/block-builder.mjs'
@@ -9,7 +12,7 @@ import { syncDossierToFeishu } from '../../server/feishu/dossier-sync.mjs'
 export const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')
 export const rasterizer = async () => png
 export function mockClient() {
-  const space_id = 'test-space', parent_node_token = 'test-parent', doc = 'test-doc'
+  const space_id = isolation.spaceId, parent_node_token = 'test-parent', doc = 'test-doc'
   const nodes = [], writes = [], comments = []
   const root = { block_id: doc, block_type: 1, children: [] }
   const blocks = new Map([[doc,root]])
@@ -26,7 +29,8 @@ export function mockClient() {
     nodes, blocks, writes, unknown, failed, root,
     async canEdit() { return true },
     async node(token) {
-      if (token === parent_node_token) return { space_id,node_token: token,obj_token: 'test-parent-doc',obj_type: 'docx' }
+      if (token === isolation.archiveNodeToken) return { space_id,node_token: token,title: '99_历史归档' }
+      if (token === parent_node_token) return { space_id,node_token: token,obj_token: 'test-parent-doc',obj_type: 'docx',parent_node_token: isolation.archiveNodeToken }
       return structuredClone(nodes.find(n => n.node_token === token))
     },
     async children() { return structuredClone(nodes) },
@@ -95,12 +99,12 @@ export function dossierContext(t) {
   const client = mockClient()
   const tenantId = 'test-a', videoId = 'TEST-DEMO-001', visibilityTier = 'full'
   db.prepare("INSERT INTO videos VALUES(?,?,'project','line','account',1,0)").run(tenantId,videoId)
-  const target = { tenantId, visibilityTier, spaceId: 'test-space', parentNodeToken: 'test-parent' }
-  const dossier = { tenantId,videoId,version: 1,mode: 'paid',verdict: '先说结论',frames: [png,png,png,png],
+  const target = { tenantId,...validateIsolation(isolation) }
+  const dossier = { tenantId,videoId,version: 1,businessDate: '2026-12-21',approvedTopic: '测试主题',mode: 'paid',verdict: '先说结论',frames: [png,png,png,png],
     metrics: { spendFen: 789012, paidPlays: 1000, clickPeople: 90, addPeople: 9, idleSpendFen: 348 },
-    sales: { total: 7, valid: 3, won: 1, customer: 'test-private' }, actions: [{ role: 'editor', action: '剪短开场' }] }
-  const ctx = { db,client,rasterizer,dossier,target,actor: { tenantId,personId: 'P-test',canViewFunds: true },
+    sales: { total: 7, valid: 3, won: 1, customer: 'test-private' }, actions: [{ action_id: 'test-original',role: 'editor', action: '剪短开场' }] }
+  const ctx = { db,isolation,client,rasterizer,dossier,target,actor: { tenantId,personId: 'P-test',canViewFunds: true },
     assertAuthorized: () => true,visibilityTier }
   return { ...ctx, sync: options => syncDossierToFeishu({ ...ctx,...options }),
-    rows: id => JSON.parse(db.prepare('SELECT structure_json FROM dossier_blocks WHERE anchor_id=?').get(id).structure_json) }
+    rows: id => db.prepare('SELECT block_id id,block_type type FROM dossier_blocks_v2 WHERE anchor_id=? ORDER BY ordinal').all(id) }
 }

@@ -97,9 +97,9 @@ test('就绪探针实查迁移、密钥、目录和撤权表，存活探针不�
     assert.equal(live.status, 200)
     assert.doesNotMatch(JSON.stringify(live.body), /key|dir|path|test-|secret/i)
     if (options === config) {
-      db.exec('UPDATE schema_migrations SET version=0')
+      db.exec('UPDATE schema_migrations SET version=0 WHERE version=1')
       assert.equal((await call('/readyz')).status, 503)
-      db.exec('UPDATE schema_migrations SET version=1; DROP TABLE media_revocation_receipts')
+      db.exec('UPDATE schema_migrations SET version=1 WHERE version=0; DROP TABLE media_revocation_receipts')
       assert.equal((await call('/readyz')).status, 503)
     }
   }

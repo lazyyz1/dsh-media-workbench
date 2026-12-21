@@ -1,15 +1,23 @@
-# 一视频一档 v2
+# 一视频一档 v2.3 标杆契约
 
-顶区给出片号、结论与授权可见的 KPI。下列六节顺序固定，20 个定位点完整定义见 [契约源码](../shared/contracts/dossier-v2.mjs)。其中 19 个可供投流模板更新，protected.boss_note 永久只读。自然流另排除消耗和广告定向，保留独立自然观测。飞书按阅读权限分文档，任何写入需先核实版本、ACL 和批注。
+2026-12-19 定稿的知识库采用平铺 01–10。2026-12-21 批准选项 A。每个租户的每片仅有一个正式目录和一份 canonical 正式档。05_一视频一档与 06_每日投流总账在企业内部公开完整投流复盘，采用 company_internal_full_v1。employee_safe_v1 用于脱敏输出，禁止为同片补建另一个正式档或在原目录切换阅读范围。访问资金的写入主体仍需资金授权。对外写稿始终使用下文的独立白名单。
 
-| 节 | 内容 |
+正式目录、四张表的完整字段名与坐标见 [kb-targets.mjs](../server/feishu/kb-targets.mjs)。space_id 必须为十进制字符串。目录按审核结果选择 duanzong_b（段局教培 B 端）、duanzong_c（天工少年 C 端）或 shanshi_b（山石 IP），同时校验父节点与父文档。DZ-261211-01 官方标杆及 02、03 人工档的片号、节点和文档登记到代码和数据库保护清单，禁止接管、改名、写块、上传或替换图片。新增保护项写入 protected_feishu_resources，跨租户生效。
+
+## 版式与来源
+
+默认 layout_version 为 v2.3-benchmark。[定位契约](../shared/contracts/dossier-v2.mjs) 共 20 处，顶部用「15 秒结论」展示状态、结论、核心胜因或死因、下一步最高优动作，top.kpi.slot1 至 slot4 各自独立。基础信息顺序为视频唯一编号、出镜IP与账号、业务线与推广产品、发布日期、流量方式、当前效果评级、成片规格、声画概览、原视频入口、可复用标签。
+
+| 章节 | 规则 |
 |---|---|
-| 1 | 结果、趋势、漏斗与适用的定向 |
-| 2 | 时间码、关键帧与叙事 |
-| 3 | 拍剪手法 |
-| 4 | 可复用结构、下一条验证动作与主责 |
-| 5 | 匿名销售结果、衍生作品 |
-| 6 | 原稿与听写、证据和交接版本 |
+| 01 效果漏斗与投流画像 | 固定指标行与 sec1.profile。自然流不适用项显示「不适用」，缺数显示「待核」，零保留。脱敏档正文和图表均过滤金额与财务词。 |
+| 02 关键帧与五幕叙事 | 四帧和五幕时间、画面、作用。图片必须经授权且无敏感内容。 |
+| 03 拍剪质量体检 | 检测项、画面与声音实测值。 |
+| 04 爆款公式与下条迭代清单 | 本轮行动表与按永久 action_id 绑定的原生待办。 |
+| 05 匿名销售质量与衍生追踪 | 仅匿名汇总及受控衍生片号，不接收客户原话。 |
+| 06 原稿、口播逐字稿与同步记录 | 原稿、听写来源、证据、版本和同步状态。protected.boss_note 只在初始化时创建，永久禁止改写。 |
+
+剪辑随视频卡片上传的转录文字稿为主链路。服务端先核实指定剪辑、片号、视频版本和上传授权，传入 videoCard，其 tenantId、videoId、version 必须与档案一致，transcript.uploadedBy 必须等于 assignedEditorId，正文取 transcript.text。兼容服务端已核验的 editorTranscript。原视频 videoUrl 仅允许服务端 approvedOrigins 中的 HTTPS 来源，带查询参数、凭据或片段的链接拒绝投影。缺稿时可使用人工录入 transcript 或已有的豆包转写 doubaoTranscript。正文分别标注「剪辑上传稿」「人工录入」「豆包转写」，未提供时标「待核」。不自动触发 ASR 或付费调用。上传接口和人员指派仍由制作流程负责。原稿和逐字稿先对全文过滤再按字素拆分文字元素，单稿最多 30000 个 UTF-16 码元。敏感主稿不降级展示备用稿。
 
 ## 数据
 
@@ -23,25 +31,39 @@ V4.1 Flash 输出为 JSON 对象。schema 固定 xsj.video-analysis.v2，recomme
 
 buildExternalWritingBrief 接收 videoId 和 skeleton 标签数组。只映射 question、contrast、demonstration、example、summary、next_step 为固定文案，未知项丢弃。返回 referenceId、skeleton、reminders，人工预览后才能外发。自由文本和原始证据不出域。
 
-## Batch 1C 写档
+## 建档与增量同步
 
-`buildDossierV2Plan(dossier, { visibilityTier })` 返回 sections、childrenId、descendants、images、anchors 和计划摘要。每个锚点带原生块、内容哈希及保护标志。full 投放档有 20 个锚点、8 张满宽表和 5 张图。sanitized 创作档与 organic 自然流均省略 top.kpi.spend 和 sec1.targeting，用播放补足 KPI。未知数值显示待核，零保留。金额仅从非负整数分复算。自由文本含疑似金额、密码或敏感联系信息时不展示，创作档与自然流自由文本中含数字时保守显示待核。匿名销售只读取已核实的汇总计数。
+服务端调用 syncDossierToFeishu，传入 db、client、dossier、target、actor、assertAuthorized。可注入 rasterizer。dossierKind 固定 canonical，projectionPolicy 默认为 company_internal_full_v1。target 从注册表取值并附加 tenantId。actor 必须含 tenantId 和 personId，完整投影还需 canViewFunds。assertAuthorized 必须核验当前任职、岗位、项目、业务线、作品、账号、字段和实际读者 ACL，只有明确返回 true 才执行。父文档和目标文档另验编辑权。
 
-同步输入由服务端组装。必填 tenantId、videoId、version、mode，版本须与 videos 一致。metrics 使用计算器同名字段，craft 包括 durationSec、fps、lufs、peakDb、cuts、silenceSec。story 为五幕的 startSec、visual、purpose。frames 为四个含 png 缓冲区和 timeSec 的对象。sales 仅取 total、valid、invalid、pending、won。模型内容须通过 evidenceIds 校验。授权方负责保证输入关键帧已经过审且可在目标档位使用。
+dossier 包含 tenantId、videoId、version、mode、businessDate、approvedTopic。业务日期由审批端按 UTC+8 提供 YYYY-MM-DD。标题为 MM-DD｜审核主题，清理控制字符、规范化 NFC，截取前 48 个字素。同租户同目录预留发生碰撞才加「（片号）」。人工改名后继续使用已绑定 ID，不反向改名。metrics 为单素材观测，craft 含 durationSec、fps、lufs、peakDb、cuts、silenceSec。story 为五幕 startSec、visual、purpose，frames 为四个含 png 缓冲区和 timeSec 的对象，sales 仅使用 total、valid、invalid、pending、won。额外内容字段见 [渲染器](../server/feishu/dossier-renderer.mjs)。
 
-`syncDossierToFeishu` 接收 db、client、rasterizer、dossier、target、actor、assertAuthorized、visibilityTier。target 包含 tenantId、visibilityTier、spaceId、parentNodeToken，父节点须为可编辑的知识库文档。actor 至少含 tenantId 与 personId，full 要求明确 canViewFunds。assertAuthorized 必须用服务端授权与实际读者 ACL 核对目标，返回 true 才可继续。客户端另验父文档及目标文档编辑权限。不同租户和档位不能共用父目录，禁止用隐藏块隔离。
+1. 先持久化 INTENT_CREATED、TITLE_RESERVED、CREATE_DISPATCHED。明确返回双 ID 即写入 REMOTE_CONFIRMED，逐项回读核验后 BOUND。已发出而未知或进程中断进入 CREATE_UNKNOWN，禁止第二次建页、扫描同名认领或按片号接管。只有明确未发送或明确拒绝才允许重新调度。
+2. 运维或验收官独立核验操作、目标、真实双 ID 和页面归属后，服务端调用 confirmUnknownDossier，另传 operationId、nodeToken、documentId 和可信 verify 回调，明确批准才经 MANUAL_REVIEW 绑定。普通同步无此权限。人工核验不能覆盖历史绑定或非空人工页面。
+3. 同步租约 180 秒，按代次、持有者及到期时间在短事务中校验。逐批回读，每批最多 100 个后代块，图表为 1600×920 PNG。图片上传、替换前须有 readDoc 验证的文档归属。超时按原块 ID、修订号与期望哈希对账，未确认的上传禁止重发。
+4. 行动项最多 12 条，缺 action_id 时用岗位和安全文本的稳定摘要。新增 ID 插入新块，退出本轮的旧块保留历史并解除管理。已完成项按原 ID 及完成文本锁定，改义返回 completed_todo_preserved。人工编辑、评论未知或受批注保护时停止相关更新。布局不兼容返回 layout_migration_required，必须单独评审迁移。
+5. last_attempted_video_version、last_observed_revision 跟踪尝试与回读。只有全部回读成功且无冲突、评论可判定才推进 last_complete_video_version、last_complete_revision 和 last_complete_plan_hash。partial、失败和不兼容布局均保留上次完整记录。
 
-- 本地绑定和回执按租户、片号、档位隔离。同一任务范围加租约。仅允许按本库的随机创建意图恢复未确认节点，禁止按标题直接接管旧页。
-- 首次分批写 descendant，回读核对整棵块树和修订号。图表为 1600×920 PNG，显示宽度 800。依次尝试 rsvg-convert、resvg 和 Windows 无头浏览器。浏览器仅渲染本地生成的 SVG，不读取用户窗口。
-- 增量更新只改发生变化的文本元素与原图片块。Todo 仅换文字。老板区永久跳过。评论查询使用 need_relation，解析嵌套位置并保护所属锚点。无法确认评论、人工改写、块结构或身份冲突时保留远端并返回冲突或停止。
-- synced 需要完整回读。partial 表示存在冲突、批注未知或部分写入失败，failed 表示建档未完成。超时先回读。原请求可凭原始计划继续，远端无可确认节点、已发出但无令牌的素材上传等情况需要人工对账。禁止盲目重发或清库。结构变化如新增行动行需单独评审，当前不会自动删建。
+## 多维表格
 
-## 隔离真写验收
+服务端传入经审核的 schema（字段元数据数组，含 field_name、type 和枚举 property.options 的 name）及逐次验权的 assertAuthorized。通过客户端完整分页，按固定字段名唯一匹配，类型与选项必须一致。不得拿本次拉取的线上结果直接充当审批基线。当前仓库没有线上类型和选项的验收证据。禁止浏览器传入目标坐标、字段定义、授权回调或审批结论。
 
-仅由验收官在沙箱外运行。使用已登录的 lark-cli.cmd 用户身份、专用测试目录、可用的中文字体与光栅化工具。确保可读写测试目录并能查询权限、评论与文档元数据。命令中的占位值由验收官在本机替换。
+| 表 | 操作与业务键 |
+|---|---|
+| 03_视频编号与发布总台账 | syncBitableRecord 使用 targetId 03，按 tenantId、videoId。 |
+| 06_每日投流总账 | targetId 06，按 tenantId、platform、accountId、planId、businessDate、ledgerScope。记录名称含日期及键摘要。消耗与空耗来自整数分，单净客资成本按净客资人数计算，展示 CPM 以展示次数为分母。投放复盘备注留给人工。 |
+| 08_盯盘与止损加投尺子 | refreshRules 使用 ruleKind pacing_rules，只读建议，禁止启停广告。 |
+| 09_平台违禁词与防封避坑库 | ruleKind banned_words，只读。无有效快照时阻止自动合规放行。 |
+
+双总账的 source 是有版本的完整服务端投影，字段映射见 [bitable-sync.mjs](../server/feishu/bitable-sync.mjs)。新建先落库 UUIDv4 client_token。回读同一业务键唯一记录、record_id 和受管字段摘要后才确认。每次更新先核对前次版本与摘要。1254291 或限流仅在回读证实未应用时使用原令牌有限重试，最多三次请求。重复行、删行、人工改写和未确认的创建冻结对账。禁止按同名行盲绑、删除或重建。
+
+规则表传入 ttlMs、review 回调。FETCHING → SCHEMA_VALIDATED → CONTENT_VALIDATED → REVIEWED → ACTIVE。列漂移、空表、数量下降超过一半、疑似指令注入、读取失败、无权限、过期分别按原因记录 SCHEMA_DRIFT、INVALID_CONTENT、REFRESH_FAILED、ACCESS_DENIED、STALE。候选异常不覆盖健康版本。readActiveRules 核对时效、目标与内容摘要，过期版本不得兜底。业务方仍需执行实际合规检查。
+
+## 隔离实机验收
+
+仅验收官显式授权后独立执行。先在受控环境登记 MEDIA_FEISHU_TEST_REGISTRATION，值为含 spaceId、archiveNodeToken、parentNodeToken、parentObjectToken 四个字符串的 JSON 对象。要求知识库根下的 99_历史归档及其专用空子目录，参数必须与登记一致。不得传入归档根、生产目录、正式表或受保护资源。需要已授权的 CLI 用户身份、中文字体和可用的光栅化工具。
 
 ```sh
 node scripts/verify-feishu-v2-live.mjs --confirm-live-feishu --space-id <id> --parent-node-token <token>
 ```
 
-每次运行使用内存库和带时间戳、随机标识的 TEST-LIVE-001 新子页。脚本模拟一次老板批注、一个勾选和一条局部评论，再完成增量同步与幂等重跑。只有所有断言通过才输出测试页 URL。第二和第三轮应各保留同一条评论冲突，第三轮修订号不变。实机核对电脑与手机的表格宽度、中文字体、高清图、四帧与批注。失败时先核对本次新页，再决定下一步。重新启动脚本会开始独立验收，不会删除或接管旧页。
+第一轮新建 TEST-LIVE-001 并回读，第二轮模拟批注、勾选与增量变更，第三轮幂等重跑并核对修订号，第四轮在本地拦截标杆片号，不向标杆发请求。只在全部通过后返回测试页地址。内存验收库不可跨进程恢复，失败后须保留现场并人工对账。电脑和手机端另验中文排版、宽表、图片和评论。

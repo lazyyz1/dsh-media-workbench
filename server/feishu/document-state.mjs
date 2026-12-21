@@ -37,8 +37,8 @@ export function insertionBatches(plan) {
   for (const id of plan.childrenId) {
     const nodes = subtree(id)
     let batch = batches.at(-1)
-    ensure(nodes.length <= 150)
-    if (!batch || batch.descendants.length + nodes.length > 150) {
+    ensure(nodes.length <= 100)
+    if (!batch || batch.descendants.length + nodes.length > 100) {
       batch = { childrenId: [], descendants: [] }
       batches.push(batch)
     }
@@ -139,7 +139,12 @@ export function diffAnchor(anchor, saved, doc, plan, protection) {
     ensure(old.local === block.block_id && old.type === block.block_type && remote?.block_type === old.type
       && doc.parents.get(old.id) === old.parent, 'Managed identity changed')
     if (remote.todo?.style?.done === true) done.push(old.id)
-    if (fingerprint(remote) !== old.fingerprint) reason = 'human_edit_preserved'
+    if (block.todo && (old.completed != null || remote.todo?.style?.done === true)
+      && (textContent(remote) !== textContent(block) || old.completed != null && old.completed !== textContent(block))) {
+      reason = 'completed_todo_preserved'
+      return
+    }
+    if (!reason && fingerprint(remote) !== old.fingerprint) reason = 'human_edit_preserved'
     if (block.image) {
       const image = plan.images.find(item => item.id === old.local)
       if (!old.source || old.source !== image.hash) images.push({ ...image, blockId: old.id })
@@ -150,6 +155,7 @@ export function diffAnchor(anchor, saved, doc, plan, protection) {
       edits.push({ block_id: old.id, update_text_elements: { elements: block[field].elements } })
     }
   })
+  if (reason === 'completed_todo_preserved') return { reason,edits: [],images: [],done }
   if (protection.commentsUnknown && (edits.length || images.length)) reason = 'comments_unknown'
   if (saved.some(row => protection.blocked.has(row.id))) reason = 'human_comment_preserved'
   return { reason, edits, images, done }

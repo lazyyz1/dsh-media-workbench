@@ -1,9 +1,9 @@
-import { display, money, projectDossier } from './projection.mjs'
+import { display, money, policyOf, projectDossier } from './projection.mjs'
 
 const escape = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const colors = ['#17418b','#1562ab','#067a8b','#04745f','#94601c']
-export function renderDossierFunnelSvg(dossier, { visibilityTier = 'sanitized' } = {}) {
-  const { videoId, mode, m, financial, checks, funnel, story, verdict } = projectDossier(dossier, visibilityTier)
+export function renderDossierFunnelSvg(dossier, options = {}) {
+  const { videoId, mode, m, financial, checks, funnel, story, verdict } = projectDossier(dossier, policyOf(options))
   const svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="920" viewBox="0 0 1600 920">',
     '<rect width="1600" height="920" fill="#eef3f9"/>',
     '<g font-family="Microsoft YaHei, Noto Sans CJK SC, SimHei, sans-serif">']
@@ -33,7 +33,7 @@ export function renderDossierFunnelSvg(dossier, { visibilityTier = 'sanitized' }
     label(174+i*220,833,value,value.length > 12 ? 16 : 27,'#17418b',700,'middle')
   })
   box(786,212,780,408,'white')
-  label(826,275,'02    FFmpeg 视听体检',34,'#122c4c',700)
+  label(826,275,'02    画面与声音实测值',34,'#122c4c',700)
   checks.forEach(([key,value],i) => {
     const x = 826 + i%3 * 238, y = 310 + Math.floor(i/3)*144
     box(x,y,222,128,'#f2f6fb',14)

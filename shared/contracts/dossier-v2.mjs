@@ -3,8 +3,8 @@ export const sections = Object.freeze([
 ])
 
 export const anchors = Object.freeze([
-  'top.verdict', 'top.kpi.spend', 'top.kpi.leads', 'top.kpi.clicks', 'top.kpi.sales', 'top.identity',
-  'sec1.chart', 'sec1.funnel', 'sec1.targeting', 'sec2.frames', 'sec2.story', 'sec3.craft',
+  'top.verdict', 'top.kpi.slot1', 'top.kpi.slot2', 'top.kpi.slot3', 'top.kpi.slot4', 'top.identity',
+  'sec1.chart', 'sec1.funnel', 'sec1.profile', 'sec2.frames', 'sec2.story', 'sec3.craft',
   'sec4.formula', 'sec4.actions', 'sec5.sales', 'sec5.derivatives',
   'sec6.transcript', 'sec6.evidence', 'sec6.workflow', 'protected.boss_note',
 ].map(id => Object.freeze({ id, immutable: id === 'protected.boss_note' })))
@@ -15,7 +15,7 @@ function template(mode, metrics, omit) {
 }
 export const templates = Object.freeze({
   organic: template('organic', ['organicPlays', 'retentionPct', 'completionPct', 'shares'],
-    ['top.kpi.spend', 'sec1.targeting']),
+    []),
   paid: template('paid', ['spendFen', 'paidPlays', 'clickPeople', 'clickCount', 'addPeople',
     'costPerAddedFen', 'clickedToAddedPct', 'addsPer100ClicksPct', 'addsPer10kPaid',
     'cpmYuan', 'idleSpendPct', 'leadYieldPct'], []),

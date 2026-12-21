@@ -30,8 +30,14 @@ export class BlockBuilder {
   root(...ids) { this.roots.push(...ids) }
   text(content, field = 'text', style = {}) {
     if (!Object.hasOwn(textTypes, field)) throw new Error('Unsupported text block')
+    const chunks = ['']
+    for (const { segment } of new Intl.Segmenter('zh',{ granularity: 'grapheme' }).segment(String(content))) {
+      if (segment.length > 1200) throw new Error('Text cluster too long')
+      if (chunks.at(-1).length + segment.length > 1200) chunks.push('')
+      chunks[chunks.length-1] += segment
+    }
     return this.add(textTypes[field], field, {
-      elements: [{ text_run: { content: String(content), text_element_style: style } }],
+      elements: chunks.map(value => ({ text_run: { content: value, text_element_style: style } })),
       style: field === 'todo' ? { done: false } : {},
     })
   }
