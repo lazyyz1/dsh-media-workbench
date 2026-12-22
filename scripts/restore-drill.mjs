@@ -1,3 +1,4 @@
+import { LATEST_SCHEMA_VERSION } from '../server/db/migrate.mjs'
 import { generateKeyPairSync,randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { constants,copyFileSync,lstatSync,mkdirSync,readdirSync,renameSync,unlinkSync } from 'node:fs'
@@ -103,7 +104,7 @@ export async function restoreDrill({ snapshot,target }) {
     const completed = join(target,'hold-complete.tmp')
     save(completed,json({ ...hold,pending }))
     renameSync(completed,marker)
-    return { ok:true,schemaVersion:3,counts,resultCount:results.length,pending,...proof }
+    return { ok:true,schemaVersion:LATEST_SCHEMA_VERSION,counts,resultCount:results.length,pending,...proof }
   } finally { db.close() }
 }
 

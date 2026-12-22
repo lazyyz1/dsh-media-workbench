@@ -76,6 +76,7 @@ function productionActions(db, actor, video, card, handoff, cut, roles, now) {
     if (handoff.status === 'submitted') actions.push('handoff.accept')
     if (handoff.status === 'accepted' && handoff.accepted_by_editor_id === id) {
       actions.push('cut.upload')
+      if (!roles.some(role=>['admin','ops','boss'].includes(role))) actions.push('handoff.access')
       if (cut?.editor_person_id === id && ['uploaded','processing','ready_for_review','changes_requested'].includes(cut.status))
         actions.push('transcript.upload')
     }

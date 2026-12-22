@@ -15,7 +15,7 @@ export function serveAsset(res,file) {
   const body = readFileSync(new URL(file,import.meta.url))
   const type = file.endsWith('.html') ? 'text/html' : file.endsWith('.css') ? 'text/css' : 'text/javascript'
   res.writeHead(200,{'content-type':type+'; charset=utf-8','cache-control':'no-store',
-    'x-content-type-options':'nosniff','referrer-policy':'no-referrer',
+    'x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-dns-prefetch-control':'off',
     'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
   res.end(body)
 }

@@ -19,12 +19,12 @@ test('显式迁移、重开、备份恢复、版本拒绝和 SQLite 约束', t =
       assert.equal(Object.values(db.prepare('PRAGMA ' + key).get())[0], value)
     assert.equal(migrateDatabase(db), LATEST_SCHEMA_VERSION)
     assert.equal(migrateDatabase(db), LATEST_SCHEMA_VERSION)
-    assert.equal(LATEST_SCHEMA_VERSION, 3)
-    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length, 47)
-    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x => x.version),[1,2,3])
+    assert.equal(LATEST_SCHEMA_VERSION, 4)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length, 48)
+    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x => x.version),[1,2,3,4])
     db.exec("INSERT INTO video_number_sequences VALUES('test-a','DZ','261221',7)")
     db.prepare('VACUUM INTO ?').run(join(dir, 'copy.sqlite'))
-    db.exec('UPDATE schema_migrations SET version=4 WHERE version=3')
+    db.exec('UPDATE schema_migrations SET version=5 WHERE version=4')
   } finally { db.close() }
   for (const name of ['test.sqlite','copy.sqlite']) {
     const copy = openDatabase(join(dir, name), { create: false })
@@ -56,7 +56,7 @@ test('同步事务拒绝 Promise、异常回滚、跨租户外键拒绝', t => {
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
 
-test('真实 v1 → v2 → v3 文件升级，写版本时故障整批回滚，恢复后新旧保护均生效', t => {
+test('真实 v1 → v2 → v3 → v4 文件升级，写版本时故障整批回滚，恢复后新旧保护均生效', t => {
   const dir = mkdtempSync(join(process.cwd(), 'test-db-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'upgrade.sqlite')
@@ -94,8 +94,16 @@ test('真实 v1 → v2 → v3 文件升级，写版本时故障整批回滚，�
     assert.deepEqual(schema(),original)
     assert.deepEqual(historical(),before)
     db.exec('DROP TRIGGER fail_v3')
+    db.exec(`CREATE TRIGGER fail_v4 BEFORE INSERT ON schema_migrations WHEN NEW.version=4
+      BEGIN SELECT RAISE(ABORT,'test v4 rollback'); END`)
+    assert.throws(() => migrateDatabase(db),/test v4 rollback/)
+    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x=>x.version),[1,2,3])
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length,47)
+    assert.throws(()=>db.prepare('SELECT * FROM crew_display_labels'),/no such table/)
+    assert.deepEqual(historical(),before)
+    db.exec('DROP TRIGGER fail_v4')
     for (let i=0;i<2;i++) {
-      assert.equal(migrateDatabase(db),3)
+      assert.equal(migrateDatabase(db),4)
       assert.ok(checkSchema(db))
       assert.deepEqual(historical(),before)
     }

@@ -64,11 +64,20 @@ function imports(ctx) {
     } catch { throw Error('请核对表头、行内容和授权证据编号。') }
     return ctx.write('/imports/ad-candidates',{sourceKind,rows})
   })
+  let sequence=0
+  node.elements.text.oninput = node.elements.sourceKind.onchange = ()=>sequence++
   node.elements.file.onchange = async e=>{
+    const index=++sequence
     const file = e.target.files[0]
     if (!file) return
     if (file.size>1572864) { ctx.report(Error('文件超过 1.5 MiB，请分批导入。')); return }
-    node.elements.text.value = await file.text()
+    let text
+    try { text = await file.text() } catch {
+      if (ctx.current() && index===sequence) ctx.report(Error('读取失败，请重新选择文件。'))
+      return
+    }
+    if (!ctx.current() || index!==sequence) return
+    node.elements.text.value = text
     node.elements.sourceKind.value = /\.csv$/i.test(file.name) ? 'haitun_csv' : 'haitun_excel'
   }
   return fold('导入海豚数据或授权截图候选',node)
@@ -82,7 +91,7 @@ function remake(ctx,v) {
   v.remakes.map(r=>line(row(r.changedVariable,r.status==='submitted' ? '待审批' : r.status==='approved' ? '已批准' : '已派生',
     r.childVideoId),r.hypothesis,
     r.status==='submitted' && can(v,'remake.approve') && command(ctx,'批准二创','/remakes/'+r.remakeId+'/approve',{version}),
-    r.status==='approved' && can(v,'remake.spawn') && fold('派生新片',form(ctx,'建卡并派生',[...crew(),manuscript()],b=>{
+    r.status==='approved' && can(v,'remake.spawn') && fold('派生新片',form(ctx,'建卡并派生',[...crew(ctx,[v]),manuscript()],b=>{
       if (!b.assignedReviewerId) delete b.assignedReviewerId
       return ctx.write('/remakes/'+r.remakeId+'/spawn',{version,...b})
     })))))
@@ -101,6 +110,7 @@ function brief(ctx,v) {
         command(ctx,'批准该预览','/external-briefs/'+b.exportId+'/approve',{contentSha256:b.contentSha256}),
       !b.stale && b.status==='approved' && can(v,'brief.export') && button('导出获批参考',()=>ctx.run(async()=>{
         const {payload} = await ctx.write('/external-briefs/'+b.exportId+'/export',{contentSha256:b.contentSha256})
+        if (!ctx.current()) return
         if (!payload) throw Error('未取得导出内容，请刷新核对。')
         const url = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
         el('a',{href:url,download:v.videoId+'-brief.json'}).click()
@@ -111,6 +121,7 @@ function brief(ctx,v) {
 export async function ads(ctx) {
   if (!ctx.me.canViewFunds || !ctx.me.navigation.includes('funds')) return line('当前无资金查看权限。')
   const {snapshots} = await ctx.api('/imports/ad-candidates')
+  if (!ctx.current()) return
   const v = ctx.video
   return el('div',{class:'columns'},section('授权账号候选区 · '+snapshots.length,
     (can(ctx,'funds.write') || ctx.videos.some(item=>can(item,'funds.write'))) && imports(ctx),

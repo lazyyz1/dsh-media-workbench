@@ -75,7 +75,7 @@ export async function probeMedia(filePath,opts={}) {
   }
   for (const s of audios) validate(s.channels>0 && s.channels<=8 && Number(s.sample_rate)<=192000)
   return { sizeBytes,durationMs,rotationDeg,width:video?.width,height:video?.height,trackCount:streams.length,
-    videoCount:videos.length,audioCount:audios.length,videoCodec:video?.codec_name,audioCodec:audio?.codec_name,
+    videoCount:videos.length,audioCount:audios.length,videoFrames:Number(video?.nb_frames),videoCodec:video?.codec_name,audioCodec:audio?.codec_name,
     pixelFormat:video?.pix_fmt,audioBitrate:Number(audio?.bit_rate),videoDurationMs:Math.round(Number(video?.duration)*1000),
     audioDurationMs:Math.round(Number(audio?.duration)*1000) }
 }
@@ -85,9 +85,9 @@ async function decode(file,opts,audioOnly=false) {
     '-map','0:a:0','-f','null','-'],opts)
 }
 function av(info) {
-  validate(info.videoCount===1 && info.audioCount>=1 && info.videoCodec && info.audioCodec,'MISSING_AV')
+  validate(info.videoCount===1 && info.audioCount===1 && info.videoCodec && info.audioCodec,'MISSING_AV')
   for (const duration of [info.videoDurationMs,info.audioDurationMs]) {
-    if (Number.isFinite(duration)) validate(duration>0 && Math.abs(duration-info.durationMs)<=500,'AV_DURATION_MISMATCH')
+    validate(Number.isFinite(duration) && duration>0 && Math.abs(duration-info.durationMs)<=500,'AV_DURATION_MISMATCH')
   }
   return info
 }
@@ -136,18 +136,32 @@ async function output(input,outputPath,flags,cap,opts) {
 }
 
 export async function transcodeProxy720p(inputPath,outputPath,opts={}) {
-  const src = av(await probeMedia(inputPath,opts))
+  return encodeProxy(inputPath,outputPath,av(await probeMedia(inputPath,opts)),opts)
+}
+
+// The first output has no size/time cutoff and drains BOTH decoders to EOF.
+// Progress reports the witness video count. The capped MP4 must contain every frame.
+async function encodeProxy(inputPath,outputPath,src,opts) {
   const rotated = src.rotationDeg%180===90
   const portrait = rotated ? src.width>src.height : src.height>src.width
   const scale = portrait ? '720:-2' : '-2:720'
   validate(Math.max(src.width,src.height)*720<=Math.min(src.width,src.height)*2048,'UNSUPPORTED_ASPECT')
-  const path = await output(inputPath,outputPath,['-map','0:v:0','-map','0:a:0','-vf',`scale=${scale},setsar=1`,
+  const path = localPath(outputPath)
+  const { threads,maxOutputBytes } = limits(opts)
+  const map = ['-map','0:v:0','-map','0:a:0','-fps_mode:v','passthrough']
+  const log = await execute(false,['-nostats','-stats_period','30','-progress','pipe:1','-abort_on','empty_output_stream',
+    ...demuxers,'-i',localPath(inputPath),...map,'-f','null','-',
+    ...map,'-map_metadata','-1','-map_chapters','-1','-enc_time_base:v','demux','-vf',`scale=${scale},setsar=1`,
     '-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k',
-    '-movflags','+faststart','-f','mp4'],limits(opts).maxOutputBytes,opts)
+    '-movflags','+faststart','-f','mp4','-threads',String(threads),'-fs',String(maxOutputBytes),path],opts)
+  const frames = Number([...log.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1])
+  validate(log.trimEnd().endsWith('progress=end') && frames>0 &&
+    await fileSize(path,maxOutputBytes)<maxOutputBytes,'INCOMPLETE_TRANSCODE')
   const atoms = await inspectMp4Atoms(path)
   const info = av(await probeMedia(path,opts))
   validate(info.videoCodec==='h264' && info.audioCodec==='aac' && info.pixelFormat==='yuv420p' &&
-    info.trackCount===2 && info.rotationDeg===0 && (portrait ? info.width : info.height)===720 &&
+    info.videoFrames===frames && Math.abs(info.audioDurationMs-src.audioDurationMs)<=250 &&
+    Math.abs(info.videoDurationMs-src.videoDurationMs)<=250 && info.trackCount===2 && info.rotationDeg===0 && (portrait ? info.width : info.height)===720 &&
     (info.height>info.width)===portrait && Math.abs(info.durationMs-src.durationMs)<=250,'PROXY_INVALID')
   await decode(path,opts)
   return { ...info,atoms,recipe:proxyRecipe,sha256:await digest(path,opts.signal) }
@@ -226,10 +240,36 @@ export async function framePng(bytes,{ workRoot,signal,ffmpegBin }) {
   } finally { await rm(workDir,{ recursive:true,force:true,maxRetries:3 }) }
 }
 
+// Serialize online checks and wait for the last one before any upload.
+// Keep the original denial (as opposed to the resulting child-process error).
+async function monitoredEncode(source,proxy,original,opts) {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([opts.signal,controller.signal])
+  let timer,pending,failure,done=false
+  const tick = () => {
+    pending = Promise.resolve().then(opts.checkpoint).then(() => {
+      if (!done) timer = setTimeout(tick,opts.recheckMs)
+    },error => {
+      failure = error
+      controller.abort()
+    })
+  }
+  timer = setTimeout(tick,opts.recheckMs)
+  try { return await encodeProxy(source,proxy,original,{ ...opts,signal }) }
+  finally {
+    done = true
+    clearTimeout(timer)
+    await pending
+    if (failure) throw failure
+    signal.throwIfAborted()
+  }
+}
+
 export function createMediaProcessingHandler({ db,storage,workRoot,...options }) {
   assertStorageAdapter(storage)
   validate(db && workRoot)
-  const config = limits(options)
+  const config = limits({ recheckMs:10000,...options })
+  validate(Number.isSafeInteger(config.recheckMs) && config.recheckMs>=1000 && config.recheckMs<=10000,'INVALID_LIMIT')
   const handler = async ({ job,input,checkpoint,reserveOutput,signal }) => {
     validate(storage.bucket===input.bucket && storage.region===input.region && job.action==='media.process')
     const deadline = AbortSignal.timeout(config.timeoutMs)
@@ -264,15 +304,22 @@ export function createMediaProcessingHandler({ db,storage,workRoot,...options })
     }
     try {
       const fd = await open(source,'wx')
-      try { await readObject(storage,input,checkpoint,opts.signal,bytes => fd.writeFile(bytes)) }
+      const hash = createHash('sha256')
+      try {
+        validate(input.sizeBytes<=config.maxInputBytes,'FILE_SIZE_LIMIT')
+        await readObject(storage,input,checkpoint,opts.signal,bytes => {
+          hash.update(bytes)
+          return fd.writeFile(bytes)
+        })
+      }
       finally { await fd.close() }
       await checkpoint()
-      const original = await validateSourceVideo(source,opts)
+      const original = { ...av(await probeMedia(source,opts)),sha256:hash.digest('hex') }
       validate(original.sizeBytes===input.sizeBytes)
       assets.push({ kind:'source_video',id:sourceId,info:original,objectKey:input.objectKey,
         objectVersionId:objectVersion(input.objectVersionId) })
       await checkpoint()
-      const converted = await transcodeProxy720p(source,proxy,opts)
+      const converted = await monitoredEncode(source,proxy,original,opts)
       const proxyId = await upload('proxy_720p',proxy,converted,proxyRecipe)
       await checkpoint()
       const times = options.dossierFrames ? [0,1,2,3].map(n => n*converted.durationMs/4000) : [0,converted.durationMs/2000]

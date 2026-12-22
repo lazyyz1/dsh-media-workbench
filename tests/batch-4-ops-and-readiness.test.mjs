@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync, readdirSync, existsSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { setup, listen } from './support/office.mjs'
-import { workspace } from './support/media.mjs'
+import { workspace,mediaFixture,videos } from './support/media.mjs'
 import { loadConfig } from '../server/config.mjs'
 import { createMediaWorker } from '../worker/index.mjs'
 import { openDatabase } from '../server/db/connection.mjs'
@@ -48,7 +48,7 @@ test('strict readiness fails closed without leaking configuration or data', asyn
     {apiAuthorityFile:join(root,'missing')},{stateDir:undefined},{authorityUrl:null},
     {requiredCapabilities:['storage']},{capabilities:{storage:true}},{recoveryHold:true}])
     assert.equal((await probe(change)).status,503)
-  assert.deepEqual(await probe({}),{ status:200,database:true,stateDir:true,verifier:true,authority:true,
+  assert.deepEqual(await probe({}),{ status:200,credentials:false,database:true,stateDir:true,verifier:true,authority:true,
     requiredCapabilities:true,recoveryHold:false,queue:{ pendingOutboxJobs:0,pendingWorkerJobs:0,
       deadLetterJobs:0,unknownExternalOps:0,reconciliationAiJobs:0 } })
   writeFileSync(options.apiAuthorityFile,'invalid')
@@ -160,6 +160,7 @@ test('online WAL snapshot, closed inventory, immutable results, restore and real
   db = openDatabase(source)
   migrateDatabase(db)
   const path = sample(db,workRoot)
+  db.exec("INSERT INTO crew_display_labels VALUES('test-load','test-ops',1,'测试标签')")
   for (const name of ['worker.env','junk.result','test.mp4']) writeFileSync(join(workRoot,name),'test-excluded')
   const options = {source,root,workRoot,now:noon}
   for (const time of ['03:10','04:29','21:40','22:39']) {
@@ -195,6 +196,9 @@ test('online WAL snapshot, closed inventory, immutable results, restore and real
   await assert.rejects(restoreDrill({ snapshot,target:state }))
   await assert.rejects(restoreDrill({ snapshot,target:join(base,'dsh-sales') }))
   const report = await drill()
+  assert.equal(report.schemaVersion,4)
+  assert.equal(report.counts.crew_display_labels,1)
+  assert.equal(JSON.parse(read('backup-manifest.json')).schemaVersion,4)
   assert.equal(report.readyz,503)
   assert.equal(report.worker.consumers,0)
   assert.equal(report.worker.recoveryHold,true)
@@ -333,6 +337,7 @@ test('readyz preflight requires a complete production response and never follows
   const url = 'http://127.0.0.1:3460/readyz'
   const request = changes => async () => Response.json({...body,...changes})
   assert.equal(await verifyReady(url,request({})),true)
+  await assert.rejects(verifyReady(url,request({}),true))
   for (const change of [{mode:'skeleton'},{status:'unavailable'},{recoveryHold:true},{checks:{}}])
     await assert.rejects(verifyReady(url,request(change)))
   await assert.rejects(verifyReady('https://example.invalid/readyz',request({})))
@@ -361,4 +366,75 @@ test('loopback mixed load measures latency, real proxies, online backup and conc
     assert.deepEqual(report.thresholds['sales'+metric.toUpperCase()+'DeltaPct'],{value,max:cap,pass:value<=cap})
   }
   assert.equal(report.ok,Object.values(report.thresholds).every(t => t.pass))
+})
+
+test('API 专用密钥加载、历史只读轮换、文件损坏关停与探针脱敏',async t=>{
+  const {db,config,gateway,event} = setup(t)
+  const root = await workspace(t)
+  const {apiAuthorityFile} = credentials(root)
+  const current = join(root,'current.bin'),previous = join(root,'previous.bin')
+  const key = randomBytes(32),old = randomBytes(32)
+  writeFileSync(current,key,{mode:0o600})
+  writeFileSync(previous,old,{mode:0o400})
+  const trust = k=>JSON.stringify({test:k.publicKey.export({type:'spki',format:'pem'})})
+  const env = {...template('api'),MEDIA_PORT:'0',MEDIA_OFFICE_ORIGIN:config.officeOrigin,
+    MEDIA_TRUSTED_EXCHANGE_KEYS_JSON:trust(gateway),MEDIA_TRUSTED_EVENT_KEYS_JSON:trust(event),
+    MEDIA_STATE_DIR:root,MEDIA_API_AUTHORITY_FILE:apiAuthorityFile,MEDIA_API_CREDENTIALS_ENABLED:'true',
+    MEDIA_API_CREDENTIAL_KEY_FILE:current,MEDIA_API_CREDENTIAL_KEY_VERSION:'v2',
+    MEDIA_API_CREDENTIAL_HISTORY_JSON:JSON.stringify([{version:'v1',file:previous}])}
+  const probes = {command:()=>true,permissions:()=>true}
+  const check = env=>preflight({role:'api',env,linux:false,probes})
+  const settings = loadConfig(env)
+  assert.ok(!JSON.stringify(settings).includes('current.bin'))
+  const loaded = settings.readCredentialKeys()
+  assert.equal(loaded.credentialKeyVersion,'v2')
+  assert.deepEqual(loaded.credentialKeys,new Map([['v2',key],['v1',old]]))
+  assert.ok((await check(env)).checks.credentials)
+  const call = await listen(t,settings,{db})
+  assert.equal((await call('/readyz')).body.checks.credentials,true)
+  for (const change of [{MEDIA_API_CREDENTIAL_KEY_FILE:apiAuthorityFile},{MEDIA_API_CREDENTIAL_KEY_VERSION:'v1'},
+    {MEDIA_API_CREDENTIAL_KEY_VERSION:''},{MEDIA_API_CREDENTIAL_KEY_FILE:''},{MEDIA_API_CREDENTIAL_HISTORY_JSON:'bad'},
+    {MEDIA_API_CREDENTIAL_KEY_FILE:previous}]) assert.equal((await check({...env,...change})).ok,false)
+  assert.throws(()=>loadConfig({...env,MEDIA_API_AUTHORITY_FILE:'',MEDIA_WORKER_AUTHORITY_FILE:apiAuthorityFile}))
+  writeFileSync(current,randomBytes(31))
+  const ready = await call('/readyz')
+  assert.equal(ready.status,503)
+  assert.equal(ready.body.checks.credentials,false)
+  const result = await check(env)
+  assert.equal(result.ok,false)
+  assert.doesNotMatch(JSON.stringify([result,ready]),/current\.bin|previous\.bin|v2|generated/)
+})
+
+test('生产 API 路径使用文件密钥轮换，旧钥只读，生产禁止测试域',async t=>{
+  const {db,config,root,authorityClient,tokens} = await mediaFixture(t)
+  const options = {...production,MEDIA_API_CREDENTIALS_ENABLED:'true',MEDIA_API_CREDENTIAL_KEY_VERSION:'v1',
+    MEDIA_API_CREDENTIAL_KEY_FILE:join(root,'first.bin')}
+  const second = join(root,'second.bin')
+  for (const key of [options.MEDIA_API_CREDENTIAL_KEY_FILE,second]) writeFileSync(key,randomBytes(32),{mode:0o400})
+  async function client(extra) {
+    const settings=loadConfig({...options,...extra})
+    const call=await listen(t,settings,{db,authorityClient,offline:true,videoPrefix:'TEST-',...config})
+    return async (person,suffix,data,status=200)=>{
+      const authorization=tokens[person]
+      const response = await call('/media/api/v1'+videos+'/handoffs'+suffix,{method:'POST',headers:{
+        authorization,origin:config.officeOrigin,'content-type':'application/json','x-csrf-token':sha256(authorization),
+        'idempotency-key':randomBytes(16).toString('hex')},body:JSON.stringify(data)})
+      assert.equal(response.status,status)
+      return response.body
+    }
+  }
+  options.MEDIA_OFFICE_ORIGIN=config.officeOrigin
+  const first=await client({})
+  await first('shoot','',{rawVersion:1,shareText:'https://example.invalid/test'},400)
+  const data={shareText:'https://pan.baidu.com/s/TEST-vault?pwd=Zk32'}
+  const handoff=await first('shoot','',{rawVersion:1,...data})
+  const path='/'+handoff.handoffId
+  await first('edit',path+'/accept',{rawVersion:2})
+  const next={MEDIA_API_CREDENTIAL_KEY_VERSION:'v2',MEDIA_API_CREDENTIAL_KEY_FILE:second}
+  await (await client(next))('edit',path+'/access',{rawVersion:2},503)
+  const rotated=await client({...next,MEDIA_API_CREDENTIAL_HISTORY_JSON:JSON.stringify([{version:'v1',file:options.MEDIA_API_CREDENTIAL_KEY_FILE}])})
+  assert.equal((await rotated('edit',path+'/access',{rawVersion:2})).passcode,'Zk32')
+  await rotated('shoot','',{rawVersion:2,...data})
+  assert.deepEqual(db.prepare('SELECT key_version FROM media_credentials ORDER BY rowid').all().map(r=>r.key_version),['v1','v2'])
+  await rotated('edit',path+'/access',{rawVersion:2},409)
 })

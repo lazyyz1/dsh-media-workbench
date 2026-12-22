@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { createCredentialVault } from '../server/security/credential-vault.mjs'
 import { setup, listen } from './support/office.mjs'
 import { exchangeSession } from '../server/auth/session-service.mjs'
 import { sha256 } from '../shared/contracts/office-identity-v1.mjs'
@@ -20,7 +21,7 @@ async function fixture(t,{ keys=true }={}) {
   const env = setup(t)
   const { db,signed,config } = env
   const tokens = {}
-  const control = { status:'VALID',calls:[],call,tokens,config }
+  const control = { status:'VALID',calls:[],call,tokens,config,keys:keys ? new Map([['v1',randomBytes(32)]]) : undefined }
   db.exec("INSERT INTO media_platform_accounts VALUES('test-a','douyin','account'),('test-a','wechat_channels','second')")
   for (const [person,role] of Object.entries(roles)) {
     tokens[person] = 'Bearer '+exchangeSession(signed(undefined,{ personId:person }),env).token
@@ -30,7 +31,7 @@ async function fixture(t,{ keys=true }={}) {
   db.exec(`INSERT INTO media_account_grants SELECT tenant_id,person_id,1,1,1,'project','line','second',0,NULL,NULL
     FROM media_principals WHERE person_id IN ('ops','edit')`)
   async function call(...args) { return http(...args) }
-  const http = await listen(t,config,{ db,videoPrefix:'TEST-',credentialKeys:keys ? new Map([['v1',randomBytes(32)]]) : undefined,
+  const http = await listen(t,config,{ db,offline:true,videoPrefix:'TEST-',credentialKeys:control.keys,
     credentialKeyVersion:'v1', authorityClient:{ async checkAuthorization(query) {
       control.calls.push({ ...query,locked:db.isTransaction })
       control.beforeReturn?.()
@@ -543,3 +544,130 @@ for (const change of ['manuscript','video','payload','digest']) {
     assert.equal(db.prepare('SELECT status FROM external_brief_exports').get().status,'invalidated')
   })
 }
+
+test('专用领取只交付给接收当前版本的本人，重复与撤权有拒绝记录，无明文回执',async t=>{
+  const {card,request,db,control} = await fixture(t)
+  const path = await card()
+  const h = await request('shoot',path+'/handoffs',{rawVersion:0,
+    shareText:'https://pan.baidu.com/s/TEST-private?from=1022817a 提取码：8x9y--来自百度网盘超级会员v5的分享'})
+  const url = path+'/handoffs/'+h.handoffId
+  const body = {rawVersion:1}
+  const access = (person,status,key,params=body,headers)=>request(person,url+'/access',params,'POST',status,key,headers)
+  await access('edit',403)
+  await request('edit',url+'/accept',body)
+  for (const person of ['shoot','edit2','ops','admin','boss','review']) await access(person,403)
+  for (const headers of [{origin:'https://other.invalid'},{'x-csrf-token':'wrong'}]) await access('edit',403,undefined,body,headers)
+  await access('edit',400,'')
+  await access('edit',400,undefined,{...body,personId:'edit'})
+  await access('edit',409,undefined,{rawVersion:2})
+  assert.deepEqual(await access('edit',200,'TEST-key'),{shareUrl:'https://pan.baidu.com/s/TEST-private',passcode:'8x9y'})
+  assert.equal((await access('edit',409,'TEST-key')).error,'ACCESS_CONSUMED')
+  const next = await request('shoot',path+'/handoffs',{rawVersion:1,shareText:'https://www.alipan.com/s/TEST-new'})
+  await access('edit',409)
+  const newer = path+'/handoffs/'+next.handoffId
+  await request('edit',newer+'/accept',{rawVersion:2})
+  assert.equal((await request('edit',newer+'/access',{rawVersion:2},'POST',409,'TEST-key')).error,'IDEMPOTENCY_CONFLICT')
+  assert.deepEqual(await request('edit',newer+'/access',{rawVersion:2}),{shareUrl:'https://www.alipan.com/s/TEST-new'})
+  control.status='INVALID'
+  for (let i=0;i<2;i++) await request('edit',newer+'/access',{rawVersion:2},'POST',403)
+  const log = db.prepare("SELECT * FROM credential_access_audit WHERE action='read' ORDER BY rowid").all()
+  assert.equal(log.filter(r=>r.outcome==='granted').length,2)
+  assert.ok(log.filter(r=>r.outcome==='denied').length>=13)
+  assert.deepEqual(log.slice(-2).map(r=>r.outcome),['denied','denied'])
+  assert.ok(control.calls.some(c=>c.action==='handoff.access' && !c.locked))
+  assert.doesNotMatch(JSON.stringify([log,db.prepare('SELECT * FROM media_audit_events').all()]),/8x9y|TEST-private|TEST-new|TEST-key|pan\.baidu/)
+})
+
+test('领取事务重验本地任期，审计故障禁止交付',async t=>{
+  const {accepted,request,db,control} = await fixture(t)
+  const path = await accepted()
+  const url = path+'/handoffs/'+db.prepare('SELECT handoff_id FROM shoot_handoffs').get().handoff_id+'/access'
+  const access = status=>request('edit',url,{rawVersion:1},'POST',status,'TEST-once')
+  db.exec("CREATE TRIGGER block_read BEFORE INSERT ON credential_access_audit BEGIN SELECT RAISE(ABORT,'fail'); END")
+  await access(503)
+  db.exec('DROP TRIGGER block_read')
+  control.beforeReturn=()=>db.exec("UPDATE media_principals SET employment_epoch=2 WHERE person_id='edit'")
+  await access(403)
+  assert.equal(db.prepare("SELECT outcome FROM credential_access_audit WHERE action='read'").get().outcome,'denied')
+})
+
+const pool = '/projects/project/lines/line/accounts/account/crew-options'
+test('候选最小范围、任期标签、无名单广播及失效账号写入拒绝',async t=>{
+  const {db,request,card,control} = await fixture(t)
+  db.exec(`INSERT INTO crew_display_labels VALUES('test-a','edit',1,'剪辑甲'),('test-a','edit2',2,'未来标签');
+    INSERT INTO media_role_grants VALUES('test-a','admin',1,1,1,'project','line','editor','TEST-DEMO-001',NULL,NULL)`)
+  const path=await card()
+  for (const who of ['edit','admin','shoot']) await request(who,pool,null,'GET',403)
+  await request('ops',pool.replace('/line/','/other/'),null,'GET',403)
+  const result = await request('ops',pool,null,'GET')
+  assert.deepEqual(result.editors,[{personId:'edit',displayName:'剪辑甲'},{personId:'edit2'}])
+  assert.deepEqual(result.shooters.map(p=>p.personId),['shoot','shoot2'])
+  assert.deepEqual(result.reviewers.map(p=>p.personId),['boss','deputy','ops','review'])
+  for (const target of ['/videos',path+'/detail'])
+    assert.doesNotMatch(JSON.stringify(await request('ops',target,null,'GET')),/剪辑甲|未来标签|shooters|reviewers/)
+  db.exec("UPDATE media_account_grants SET revoked_at=1 WHERE person_id='edit'")
+  assert.deepEqual((await request('ops',pool,null,'GET')).editors,[{personId:'edit2'}])
+  await request('ops','/videos',base,'POST',403)
+  control.status='UNAVAILABLE'
+  await request('ops',pool,null,'GET',503)
+})
+
+test('精剪候选绑定已验证资产、末版和当前交接，代审排除本人和有效委派',async t=>{
+  const {request,accepted,cut} = await fixture(t)
+  const path = await accepted()
+  const fine = await cut(path)
+  const url = fine.url+'/delegate-options'
+  await request('edit',url,null,'GET',403)
+  await request('edit',fine.url+'/reviewer-options',null,'GET',409)
+  assert.deepEqual((await request('review',url,null,'GET')).delegates,[{personId:'deputy'}])
+  await request('review',fine.url+'/delegations',{actingReviewerId:'deputy',expiresAt:Date.now()+60000})
+  assert.deepEqual((await request('review',url,null,'GET')).delegates,[])
+  const next = await request('edit',path+'/cut-reservations',{rawVersion:1,stage:'fine_cut'})
+  await request('review',url,null,'GET',403)
+  await request('edit',path+'/cuts/'+next.cutVersionId+'/reviewer-options',null,'GET',409)
+})
+
+test('稿件按片、版本和修订号读取，保留纯文本与原始授权范围',async t=>{
+  const {request,card,db} = await fixture(t)
+  const path = await card()
+  const text = '标题：隔离测试\n口播：<b>纯文本</b>'
+  await request('ops',path+'/manuscripts',{version:1,contentMarkdown:text})
+  const url = path+'/manuscripts/1'
+  const item = await request('edit2',url,null,'GET')
+  assert.deepEqual(item,{videoId:path.slice(8),version:2,revisionNo:1,contentMarkdown:text})
+  await request('edit2',path+'/manuscripts/2',null,'GET',404)
+  db.exec("UPDATE media_account_grants SET revoked_at=1 WHERE person_id='edit2'")
+  await request('edit2',url,null,'GET',403)
+})
+
+test('历史百度粘连错码拒绝交付，不自动裁剪或改写历史凭据',async t=>{
+  const {card,db,control,request} = await fixture(t)
+  const path=await card()
+  db.prepare(`INSERT INTO shoot_handoffs(tenant_id,video_id,raw_version,handoff_id,shooter_person_id,assigned_editor_id,
+    share_url,status,created_at) VALUES('test-a',?,1,'TEST-old','shoot','edit','https://pan.baidu.com/s/TEST-raw','submitted',1)`)
+    .run(path.slice(8))
+  const vault=createCredentialVault({db,keys:control.keys,keyVersion:'v1'})
+  vault.write({tenantId:'test-a',personId:'shoot',employmentEpoch:1,grantVersion:1,authzVersion:1},
+    {objectType:'shoot_handoff',objectId:'TEST-old'},'8x9y--')
+  const before=db.prepare('SELECT * FROM media_credentials').all()
+  await request('edit',path+'/handoffs/TEST-old/accept',{rawVersion:1})
+  const result=await request('edit',path+'/handoffs/TEST-old/access',{rawVersion:1},'POST',409)
+  assert.equal(result.error,'INVALID_SHARE')
+  assert.deepEqual(db.prepare('SELECT * FROM media_credentials').all(),before)
+  assert.equal(db.prepare("SELECT outcome FROM credential_access_audit WHERE action='read'").get().outcome,'denied')
+})
+
+test('网盘提交字节及批量边界、拒绝 HTTP 和重复键、越权兼岗禁止领取',async t=>{
+  const {accepted,db,request} = await fixture(t)
+  const path=await accepted()
+  const url=path+'/handoffs'
+  const post=shareText=>request('shoot',url,{rawVersion:1,shareText},'POST',400)
+  assert.equal((await post('http://pan.baidu.com/s/TEST')).error,'HTTPS_REQUIRED')
+  assert.equal((await post('https://pan.baidu.com/s/TEST?pwd=abcd&pwd=abcd')).error,'INVALID_SHARE')
+  await request('shoot',url,{rawVersion:1,shareText:'字'.repeat(6000)},'POST',413)
+  for (const n of [0,51]) await request('shoot','/handoffs/batch',
+    {items:Array.from({length:n},(_,i)=>({...share,videoId:'TEST-'+i}))},'POST',400)
+  db.exec("INSERT INTO media_role_grants VALUES('test-a','edit',1,1,1,'project','line','admin',NULL,NULL,NULL)")
+  const h=db.prepare('SELECT handoff_id FROM shoot_handoffs').get()
+  await request('edit',url+'/'+h.handoff_id+'/access',{rawVersion:1},'POST',403)
+})

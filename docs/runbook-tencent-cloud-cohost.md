@@ -8,7 +8,7 @@
 
 1. 主机负责人在实际运行目录核对完整 HEAD、运行进程对应构建和未提交差异。办公仓联测分支不能直接替换现场版本。确认现网具备已验收的 external-web、员工撤权和服务权威接口。未核清前保持 Core 和 Gateway 的 `OFFICE_MEDIA_ENABLED=false`。
 2. 验证 Ubuntu 24.04、cgroup v2、CPU/内存/IO 控制器、磁盘和网络余量。主机时区须为 UTC+8，时钟同步。时区不符暂停启用 timer，不在共享主机上擅改时区。预留销售所需资源，检查负载、磁盘余量和 OOM 记录。slice 配额无法代替销售压力和网络验证。
-3. 从受控软件源准备 `/usr/bin/node` 24、npm、ffmpeg（含 libx264 和 AAC）、ffprobe、fontconfig、fonts-noto-cjk、util-linux。需要图表渲染时安装 librsvg2-bin，并以 `--require-rsvg` 预检。只在授权变更窗口安装软件。
+3. 从受控软件源准备 `/usr/bin/node` 24、npm、ffmpeg（含 libx264、AAC、fps_mode passthrough 及 enc_time_base demux，需用目标版本实际跑转码验收）、ffprobe、fontconfig、fonts-noto-cjk、util-linux。需要图表渲染时安装 librsvg2-bin，并以 `--require-rsvg` 预检。只在授权变更窗口安装软件。
 4. 核对独立备份卷的设备标识、加密、容量、挂载和恢复权限。未挂载时停止，禁止把备份写到根盘。为恢复另备隔离空间。以下示例由 root 在全新主机目录执行，已有账号和目录须先核实归属，不能覆盖既有配置。
 
 ```sh
@@ -58,9 +58,11 @@ systemctl show dsh-media.slice -p CPUQuotaPerSecUSec -p MemoryHigh -p MemoryMax 
 
 api.auth、worker.auth 为从办公侧分发的**不同**服务凭据，与 Core 对应副本逐个配对。使用 32 字节独立随机值的 base64url 编码，文件归 dsh-media，模式 0400 或 0600，单硬链接。私钥留在办公侧，提取码解密密钥独立托管。服务目录 0700，库文件 0600，工作目录中的已结算结果必须持久保留，禁止作为普通缓存清理。
 
+交接领取需单独启用 `MEDIA_API_CREDENTIALS_ENABLED=true`。仅 API 配置 `MEDIA_API_CREDENTIAL_KEY_VERSION` 和 `MEDIA_API_CREDENTIAL_KEY_FILE`，使用独立绝对路径、无链接、dsh-media 0400 或 0600、恰好 32 字节随机二进制文件，不带编码或换行。历史只读文件配置为 `MEDIA_API_CREDENTIAL_HISTORY_JSON` 数组，每项仅 version 与 file。轮换时先保全旧文件并验证隔离恢复，新文件使用全新版本，禁止原版本换内容。先检查预检和 readyz 的 credentials 布尔项，复验新写、旧读和旧交接作废。任何仍在使用的版本不得移除。主密钥与数据库分开托管，禁止混入 Worker 和备份环境。
+
 初始 `MEDIA_ENV=production`，`MEDIA_REQUIRED_CAPABILITIES` 为空，所有外部开关 false。按角色只声明本阶段必须可用的能力。正常初装 `MEDIA_RECOVERY_HOLD=false`，恢复时两角色显式设 true。API 和 Worker 的 stateDir 和 workRoot 必须分别一致。
 
-**迁移独立执行**。先在演练环境证明快照、隔离恢复、旧版兼容或配套回退方案。全新空库确认目标不存在后，单独执行下列命令。已有库先保全原版快照及结果，核实可恢复再迁移。本文快照工具要求 Schema 3，旧库须用其配套工具验证。禁止直接在原库降级或覆盖。
+**迁移独立执行**。先在演练环境证明快照、隔离恢复、旧版兼容或配套回退方案。全新空库确认目标不存在后，单独执行下列命令。已有库先保全原版快照及结果，核实可恢复再迁移。本文快照工具要求 Schema 4，旧库须用其配套工具验证。禁止直接在原库降级或覆盖。
 
 ```sh
 cd /opt/dsh-media-workbench
@@ -135,7 +137,7 @@ sudo /bin/sh /opt/dsh-media-workbench/deploy/linux/rollback.sh --disable-media
 - 前 10 秒由现场适配器关入口。失败仍继续停止媒体。随后并行停止媒体 Worker、API、备份 timer，核对 inactive，检查回环端口关闭。正在写入独立备份的作业由值班人观察到结束，失败快照不得发布。脚本返回非零立即升级，不能宣称回滚成功。
 - 适配器缺失或超时时，由办公值班人通过已批准的网关路由封禁 /media 及子路径并核对实际开关。必要时单独执行 `systemctl stop dsh-media-worker.service dsh-media-api.service dsh-media-backup.timer`。禁止重启销售服务、变更销售数据库、重启主机或清空队列。
 - 验证销售连续读写无错误、入口关闭、媒体无新租约和外发。记录实际耗时、在途请求、未决外部操作和成本预占。已发出请求不能按失败处理。长时间停用须避免重启后自动恢复消费，持久化两角色 hold，保持网关关闭。
-- 代码回退先隔离保全日志与现库。确认旧包兼容 Schema 3 后恢复已批准的只读包及匹配配置、单元，再走阶段 0。禁止直接回放旧库、改写迁移或丢弃新回执。数据回退须独立授权并按下节恢复。
+- 代码回退先隔离保全日志与现库。确认旧包兼容 Schema 4 后恢复已批准的只读包及匹配配置、单元，再走阶段 0。禁止直接回放旧库、改写迁移或丢弃新回执。数据回退须独立授权并按下节恢复。
 
 ## 5. 在线备份、恢复及人工对账
 
@@ -166,7 +168,7 @@ target=$(mktemp -d /srv/dsh-media-drills/restore-XXXXXXXX)
 test -f "$target/recovery-hold.json"
 ```
 
-工具先逐文件拒绝漏项、增项和篡改，再复制并复验。核对 integrity_check、foreign_key_check、Schema 3、全表行数、视频卡和剪辑、终审双指纹、COS 清单、AI 结果及标杆保护记录。确认回环 API 503、recoveryHold=true、Worker consumers=0、外部能力全关。清单只在隔离目录内查阅。缺结果、摘要差异、保护记录异常、incomplete 或证明失败都要继续冻结，换用可信快照另建目录。不得修改摘要来消除差异。
+工具先逐文件拒绝漏项、增项和篡改，再复制并复验。核对 integrity_check、foreign_key_check、Schema 4、全表行数、视频卡和剪辑、终审双指纹、COS 清单、AI 结果及标杆保护记录。确认回环 API 503、recoveryHold=true、Worker consumers=0、外部能力全关。清单只在隔离目录内查阅。缺结果、摘要差异、保护记录异常、incomplete 或证明失败都要继续冻结，换用可信快照另建目录。不得修改摘要来消除差异。
 
 **逐项对账**。以租户、片号、原操作或任务编号登记处理人、回读时间、证据摘要、处置与复核人。只允许已授权人员通过可信只读接口查单。比较快照时间至停机间的全部外部流水，包含快照后新提交、租约过期和队列未结项，不能只看标记中的条数。
 

@@ -18,15 +18,29 @@ const tips = {
   BRIEF_STALE:'BRIEF_STALE · 母片或稿件已变更，旧批准已失效，请重新预览和审批。',
   FEISHU_DISABLED:'飞书只读同步尚未启用，请联系管理员。',
   MERGE_UNCONFIRMED:'合并结果未知，请回读会话并人工核对，勿重复上传。',
+  INVALID_SHARE:'仅支持百度网盘个人版或阿里云盘的单条 HTTPS 分享链接。请核对完整提取码，百度码为 4 位。已登记的旧链请联系原拍摄人补交。',
+  BODY_TOO_LARGE:'本行超过 16 KiB，请缩短分享内容。',
+  HTTPS_REQUIRED:'请从百度网盘/阿里云盘重新复制 https:// 分享链接。',
+  INVALID_MANUSCRIPT:'每次只能提交一篇稿件，请按作品拆分后再提交。',
+  STALE_HANDOFF:'交接已换版，请刷新后重新确认。',
+  VERSION_CONFLICT:'版本已变化，请刷新数据并重新确认。',
+  FORBIDDEN:'无权操作该作品，请核对派工。',
+  ACCESS_CONSUMED:'本次领取已使用，请重新确认后再领取。',
+  CREDENTIAL_UNAVAILABLE:'凭据服务不可用，请联系管理员并刷新核对。',
+  IDEMPOTENCY_CONFLICT:'提交内容已变化，请刷新后再确认。',
   INVALID_TRANSCRIPT:'请核对文字稿格式和时间轴。',
   SENSITIVE_TEXT:'内容含敏感信息，请移除后提交。',
   MANUSCRIPT_REQUIRED:'请先在排期页提交一版稿件。'
 }
+export const errorTip = (code,status)=>Object.hasOwn(tips,code) ? tips[code] :
+  tips[status] ?? '操作未完成，请核对输入并刷新确认。'
 export function createClient({fetcher=globalThis.fetch,meta=globalThis.document?.querySelector('meta[name="csrf-token"]'),
   redirect=()=>location.assign('/office-login?next='+encodeURIComponent(location.pathname))}={}) {
-  let csrf = meta?.content
+  let csrf = meta?.content,sequence=0,applied=0
   return async function request(path,{method='GET',body,key,signal}={}) {
     if (!/^\/[a-zA-Z0-9][\w./:-]*(?:\?destinationId=\w+)?$/.test(path) || path.includes('..')) throw Error('请求路径无效')
+    signal?.throwIfAborted()
+    const round = ++sequence
     const write = method!=='GET'
     const headers = {}
     if (write) {
@@ -47,17 +61,19 @@ export function createClient({fetcher=globalThis.fetch,meta=globalThis.document?
       if (signal?.aborted) throw error
       throw Object.assign(Error('网络中断，请恢复连接后刷新核对，再重试。'),{status:0})
     }
+    const data = await response.json().catch(()=>null)
+    signal?.throwIfAborted()
     const token = response.headers.get('X-CSRF-Token')
-    if (token) {
+    if (token && round>applied) {
+      applied = round
       csrf = token
       if (meta) meta.content = token
     }
     if (response.status===401) redirect()
-    const data = await response.json().catch(()=>null)
+    if (write && response.ok && !data) throw Object.assign(Error('提交状态未知，请刷新核对。'),{status:0})
     if (!response.ok || !data) {
       const code = data?.error
-      const message = Object.hasOwn(tips,code) ? tips[code] : tips[response.status] ??
-        ('操作未完成，请核对输入。'+(/^[A-Z_]+$/.test(code) ? ' '+code : ''))
+      const message = errorTip(code,response.status)
       throw Object.assign(Error(message),{status:response.status,code})
     }
     return data

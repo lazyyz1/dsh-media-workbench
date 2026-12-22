@@ -445,6 +445,8 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
     await evaluate('document.querySelector("main button").click()')
     await until('document.body.textContent.includes("只读同步尚未启用")')
     await visit('','领新片号')
+    await until('document.querySelector("[name=assignedEditorId]")?.options.length>1')
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("select[name^=assigned]")].map(n=>n.value)'),['','',''])
     await evaluate(`(() => {
       const form = document.querySelector('form')
       form.closest('details').open=true
@@ -476,7 +478,8 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
     await call('DOM.setFileInputFiles',{nodeId:file.nodeId,files:[source]})
     await evaluate('document.querySelector("input[name=source]").form.requestSubmit()')
     await until('document.body.textContent.includes("绑定并送审")')
-    await evaluate('document.querySelector("input[name=designatedReviewerId]").form.requestSubmit()')
+    await until('document.querySelector("select[name=designatedReviewerId]")?.value==="review"')
+    await evaluate('document.querySelector("select[name=designatedReviewerId]").form.requestSubmit()')
     await until('document.body.textContent.includes("载入 720p")')
     await evaluate('document.querySelector("video + .row button").click()')
     await until('document.querySelector("video")?.readyState>=1')
@@ -521,6 +524,8 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
       await until('!!'+node+' && !document.querySelector("main[aria-busy]")')
       await evaluate(node+'.click()')
     }
+    await until('document.querySelector(".badge.bad")?.textContent==="必改"')
+    assert.ok(await evaluate('document.querySelector("main").textContent.includes("625 ms")'))
     await click('确认解决')
     await until('document.body.textContent.includes("确认终审")')
     await click('撤销委派')
@@ -608,4 +613,154 @@ test('editor transcript evidence identifiers remain usable without weakening pho
   assert.equal(id,safe)
   assert.equal(validate(id),true)
   assert.throws(()=>transcriptIdForEvidence(()=>unsafe),/UNAVAILABLE/)
+})
+
+test('过期响应不能覆盖最新 CSRF 或发起旧轮跳转',async()=>{
+  const meta={content:'start'}
+  let release,redirects=0
+  const late=new Promise(resolve=>{release=resolve})
+  const api=createClient({meta,redirect:()=>redirects++,fetcher:path=>path.endsWith('/me') ?
+    Response.json({ok:true},{headers:{'x-csrf-token':'latest'}}) : late})
+  const controller = new AbortController()
+  const old = api('/videos',{signal:controller.signal})
+  controller.abort()
+  await api('/me')
+  release(Response.json({},{status:401,headers:{'x-csrf-token':'stale'}}))
+  await assert.rejects(old)
+  assert.equal(redirects,0)
+  assert.equal(meta.content,'latest')
+})
+
+test('播放器关闭后迟到拒绝静默，上传离页后忽略晚到进度',async()=>{
+  const video = Object.assign(new EventTarget(),{pause(){},removeAttribute(){},load(){}})
+  let reject,release,events=0
+  const player = createPlayer(video,()=>new Promise((_,fail)=>{reject=fail}),{videoId,cutVersionId:'test'},()=>events++)
+  video.dispatchEvent(new Event('error'))
+  player.close()
+  reject(Error('late'))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(events,0)
+  const scope={videoId,cutVersionId:'test'}
+  const uploader = createUploader(()=>new Promise(resolve=>{release=resolve}),{progress:()=>events++})
+  const upload = uploader.upload(new Blob(['test']),scope)
+  uploader.close()
+  release({...scope,status:'initiated',sessionId:'TEST-session',sessionVersion:1,expectedPartCount:1,partSizeBytes:4})
+  await assert.rejects(upload)
+  assert.equal(events,0)
+})
+
+test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接收后按次领取及清空', {timeout:35000}, async t=>{
+  const {call,evaluate,until,errors} = await browser(t)
+  const env = await mediaFixture(t,{credentialKeys:new Map([['v1',randomBytes(32)]]),credentialKeyVersion:'v1'})
+  const {db,request} = env
+  const path = '/videos/TEST-BATCH-51'
+  for (let n=1;n<=51;n++) {
+    const id='TEST-BATCH-'+n
+    db.prepare("INSERT INTO videos VALUES('test-a',?,'project','line','account',1,0)").run(id)
+    db.prepare(`INSERT INTO video_cards(tenant_id,video_id,destination_id,topic_title,business_date,creator_person_id,
+      assigned_shooter_id,assigned_editor_id,publish_policy_mode,archive_status,created_at,updated_at)
+      VALUES('test-a',?,'duanzong_b','test','2026-12-22','review','shoot','edit','mixed','active',?,?)`).run(id,n,n)
+  }
+  for (const version of [1,2]) await request(path+'/manuscripts',
+    {version,contentMarkdown:'标题：测试\n口播：<b>逐版纯文本'+version+'</b>'},200,'review')
+  let who='shoot',proofs=0
+  const calls=[]
+  const bridge = createServer(async(req,res)=>{
+    if (!req.url.startsWith('/media')) {res.writeHead(404);res.end();return}
+    calls.push(req.url)
+    const authorization=env.tokens[who]
+    const headers={authorization,origin:env.config.officeOrigin}
+    const chunks=[]
+    for await (const bytes of req) chunks.push(bytes)
+    if (req.method==='POST') {
+      assert.equal(req.headers['x-csrf-token'],'TEST-proof')
+      headers['x-csrf-token']=sha256(authorization)
+      headers['content-type']='application/json'
+      headers['idempotency-key']=req.headers['idempotency-key']
+      if (req.url.endsWith('/access')) {
+        proofs++
+        assert.deepEqual(JSON.parse(Buffer.concat(chunks)),{rawVersion:1})
+      }
+    }
+    const response=await env.call(req.url==='/media' ? '/media/' : req.url,{method:req.method,headers,body:chunks.length ? Buffer.concat(chunks) : undefined})
+    assert.equal(response.headers.get('cache-control'),'no-store')
+    res.writeHead(response.status,{'content-type':response.headers.get('content-type'),'cache-control':'no-store',
+      'content-security-policy':response.headers.get('content-security-policy') ?? "default-src 'none'",'x-csrf-token':'TEST-proof'})
+    res.end((await response.text()).replace('__MEDIA_CSRF_TOKEN__','TEST-proof'))
+  })
+  bridge.listen(0,'127.0.0.1')
+  await once(bridge,'listening')
+  t.after(()=>{bridge.close();bridge.closeAllConnections()})
+  const visit=async()=>{
+    await call('Page.navigate',{url:'http://127.0.0.1:'+bridge.address().port+'/media'})
+    await until('document.querySelector(".card")?.textContent.includes("TEST-BATCH-51")')
+  }
+  const click=async text=>{
+    const button='[...document.querySelectorAll("button")].find(b=>b.textContent==='+JSON.stringify(text)+')'
+    await until('!!'+button+' && !document.querySelector("main[aria-busy]")')
+    await evaluate(button+'.click()')
+  }
+  await call('Emulation.setDeviceMetricsOverride',{width:375,height:850,mobile:true,deviceScaleFactor:1})
+  await visit()
+  assert.equal(calls.filter(p=>p.includes('/manuscripts/')).length,0)
+  assert.ok(await evaluate('["已替代","已提交"].every(s=>document.body.textContent.includes(s))'))
+  await click('查看正文')
+  await until('document.querySelector("pre")?.textContent.includes("逐版纯文本2")')
+  assert.equal(await evaluate('document.querySelectorAll("pre b").length'),0)
+  assert.equal(calls.filter(p=>p.includes('/manuscripts/')).length,1)
+  await click('收起正文')
+  assert.equal(await evaluate('document.querySelector("pre").textContent'),'')
+  await evaluate('document.querySelector(".batch-results").closest("details").open=true')
+  await evaluate('document.querySelector("[name=shareText]").value="http://example.invalid/test"')
+  await click('交接原片')
+  await until('document.querySelector("#notice").textContent.includes("重新复制 https://")')
+  assert.equal(await evaluate('document.querySelector("[name=shareText]").value'),'')
+  assert.ok(await evaluate('document.querySelector(".batch-results").closest("details").open'))
+  const inputs='document.querySelectorAll(".batch-results + form input")'
+  assert.equal(await evaluate(inputs+'.length'),50)
+  await click('下一页')
+  assert.equal(await evaluate(inputs+'.length'),2)
+  await click('上一页')
+  await evaluate('for (const input of '+inputs+') input.value="http://example.invalid/test"')
+  await click('逐片提交')
+  await until('document.querySelectorAll(".batch-results .bad").length===50')
+  assert.ok(await evaluate('document.querySelector("#notice.error").offsetHeight<150 && document.documentElement.scrollWidth<=375'))
+  assert.ok(await evaluate('[...'+inputs+'].every(i=>!i.value && i.type==="password" && !i.spellcheck && i.autocomplete==="off")'))
+  assert.ok(await evaluate('document.querySelector(".batch-results").textContent.includes("重新复制 https://")'))
+  await evaluate(inputs+'[0].value="https://pan.baidu.com/s/TEST-private 提取码：8x9y--来自百度网盘超级会员v5的分享";'+inputs+'[1].value="invalid"')
+  await click('逐片提交')
+  await until('document.querySelectorAll(".batch-results .bad").length===1 && document.querySelectorAll(".batch-results .good").length===1')
+  assert.equal(await evaluate('document.body.textContent.includes("8x9y")'),false)
+  assert.equal(await evaluate('document.body.textContent.includes("领取网盘链接与提取码")'),false)
+  who='edit'
+  await visit()
+  assert.equal(await evaluate('document.body.textContent.includes("领取网盘链接与提取码")'),false)
+  await click('接收第 1 版')
+  const access='领取网盘链接与提取码'
+  await until('document.body.textContent.includes("领取网盘链接与提取码")')
+  assert.equal(proofs,0)
+  await click(access)
+  await until('!!document.querySelector(".delivery a")')
+  assert.deepEqual(await evaluate('(()=>{const a=document.querySelector(".delivery a");return [a.href,a.target,a.rel,a.referrerPolicy,document.body.textContent.includes("8x9y")]})()'),
+    ['https://pan.baidu.com/s/TEST-private','_blank','noopener noreferrer','no-referrer',true])
+  assert.equal(await evaluate('performance.getEntriesByType("resource").some(r=>r.name.includes("pan.baidu.com"))'),false)
+  await click('隐藏')
+  assert.equal(await evaluate('document.body.textContent.includes("8x9y") || !!document.querySelector(".delivery a")'),false)
+  await click(access)
+  await until('!!document.querySelector(".delivery a")')
+  await evaluate('document.querySelectorAll(".card")[1].click()')
+  await until('document.querySelector("[aria-pressed=true]")?.textContent.includes("TEST-BATCH-50")')
+  assert.equal(await evaluate('document.body.textContent.includes("8x9y")'),false)
+  await evaluate('document.querySelectorAll(".card")[0].click()')
+  await click(access)
+  await until('!!document.querySelector(".delivery a")')
+  await call('Emulation.setVirtualTimePolicy',{policy:'advance',budget:60500})
+  await until('!document.querySelector(".delivery a") && !document.body.textContent.includes("8x9y")')
+  await call('Emulation.setVirtualTimePolicy',{policy:'pause'})
+  await click(access)
+  await until('!!document.querySelector(".delivery a")')
+  await evaluate('window.dispatchEvent(new Event("pagehide"))')
+  assert.equal(await evaluate('document.querySelector("main").childElementCount'),0)
+  assert.equal(proofs,4)
+  assert.deepEqual(errors,[])
 })

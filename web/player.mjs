@@ -2,6 +2,7 @@ export const rates = [0.75,1,1.25,1.5,2]
 export function createPlayer(video,api,{videoId,cutVersionId},report=()=>{}) {
   const path = '/videos/'+videoId+'/cuts/'+cutVersionId+'/playback'
   let grant,timer,loading,closed=false,errors=0,restore
+  const warn = error=>{ if (!closed) report(error) }
   function renew() {
     if (closed || loading) return loading
     clearTimeout(timer)
@@ -15,8 +16,8 @@ export function createPlayer(video,api,{videoId,cutVersionId},report=()=>{}) {
       grant = next
       restore = state
       video.src = '/media/api/v1/playback/'+next.handle
-      timer = setTimeout(()=>renew().catch(report),Math.max(1000,next.expiresAt-Date.now()-20000))
-    })().finally(()=>{ loading = null })
+      timer = setTimeout(()=>renew().catch(warn),Math.max(1000,next.expiresAt-Date.now()-20000))
+    })().catch(error=>{ if (!closed) throw error }).finally(()=>{ loading = null })
     return loading
   }
   function ready() {
@@ -26,11 +27,15 @@ export function createPlayer(video,api,{videoId,cutVersionId},report=()=>{}) {
     video.currentTime = time
     video.playbackRate = rate
     if (paused) video.pause()
-    else video.play().catch(report)
+    else {
+      const active = grant
+      video.play().catch(error=>{ if (active===grant) warn(error) })
+    }
   }
   function onError() {
+    if (closed) return
     if (++errors>2) { clearTimeout(timer); return report(Error('回放失败，请刷新并重新选择版本。')) }
-    renew().catch(report)
+    renew().catch(warn)
   }
   const playing = ()=>{ errors = 0 }
   video.addEventListener('loadedmetadata',ready)

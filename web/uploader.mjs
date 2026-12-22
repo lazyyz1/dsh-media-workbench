@@ -3,21 +3,9 @@ const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms))
 export function createUploader(api,{narrow=globalThis.matchMedia?.('(max-width: 760px)').matches,
   confirmFile=()=>confirm('字节数一致。请确认这是上次上传的同一份源文件，继续上传？'),
   progress=()=>{},wait=delay}={}) {
-  let session,controller,running=false,cancelled=false,abortPromise
-  async function retry(run) {
-    for (let attempt=0; ; attempt++) {
-      controller.signal.throwIfAborted()
-      try { return await run() }
-      catch (error) {
-        if (attempt===2 || ![0,429].includes(error.status)) throw error
-        await wait(450*2**attempt)
-      }
-    }
-  }
-  const read = id=>retry(()=>api(base+'/'+id,{signal:controller.signal}))
-  const post = (path,body,key)=>api(path,{method:'POST',body,key,signal:controller.signal})
+  let closed=false,session,controller,running=false,cancelled=false,abortPromise
   function abort() {
-    if (session && ['initiated','uploading'].includes(session.status)) {
+    if (!closed && session && ['initiated','uploading'].includes(session.status)) {
       abortPromise ??= api(base+'/'+session.sessionId+'/abort',{method:'POST',body:{sessionVersion:session.sessionVersion}})
       return abortPromise
     }
@@ -27,7 +15,22 @@ export function createUploader(api,{narrow=globalThis.matchMedia?.('(max-width: 
     if (session) controller.abort()
     return abort()
   }
-  async function transfer(file,scope,resumeId) {
+  async function transfer(file,scope,resumeId,controller) {
+    async function retry(run) {
+      for (let attempt=0; ; attempt++) {
+        controller.signal.throwIfAborted()
+        try {
+          const value = await run()
+          controller.signal.throwIfAborted()
+          return value
+        } catch (error) {
+          if (attempt===2 || ![0,429].includes(error.status)) throw error
+          await wait(450*2**attempt)
+        }
+      }
+    }
+    const read = id=>retry(()=>api(base+'/'+id,{signal:controller.signal}))
+    const post = (path,body,key)=>api(path,{method:'POST',body,key,signal:controller.signal})
     const createKey = crypto.randomUUID()
     session = resumeId ? await read(resumeId) : await retry(()=>post(base,{...scope,expectedSizeBytes:file.size},createKey))
     const {sessionId,sessionVersion,expectedPartCount:count,partSizeBytes:size} = session
@@ -39,6 +42,7 @@ export function createUploader(api,{narrow=globalThis.matchMedia?.('(max-width: 
         if (file?.size!==session.expectedSizeBytes) throw Error('文件大小不一致，请重新选择原文件。')
         if (!await confirmFile()) throw Error('未确认原文件，已暂停。')
       }
+      controller.signal.throwIfAborted()
       const done = new Set(session.uploadedParts)
       const pending = Array.from({length:count},(_,i)=>i+1).filter(n=>!done.has(n))
       const width = Math.min(narrow ? 2 : 3,Math.max(1,count-1))
@@ -69,6 +73,7 @@ export function createUploader(api,{narrow=globalThis.matchMedia?.('(max-width: 
             part = (await sign([n]))[0]
           }
         }
+        controller.signal.throwIfAborted()
         done.add(n)
         notify()
       }
@@ -98,13 +103,14 @@ export function createUploader(api,{narrow=globalThis.matchMedia?.('(max-width: 
     throw Error('处理仍在继续，请刷新查看会话。')
   }
   async function upload(file,scope,resumeId) {
+    if (closed) throw new DOMException('上传页面已关闭','AbortError')
     if (running) throw Error('上传中，请勿重复操作。')
     running = true
     session = abortPromise = undefined
     cancelled = false
     controller = new AbortController()
-    try { return await transfer(file,scope,resumeId) }
+    try { return await transfer(file,scope,resumeId,controller) }
     finally { controller.abort(); running = false }
   }
-  return {upload,cancel}
+  return {upload,cancel,close(){ closed=true; controller?.abort() }}
 }

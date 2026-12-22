@@ -4,11 +4,13 @@ import { openDatabase, transaction } from './connection.mjs'
 import { initialSchema } from './migrations/001_init.mjs'
 import { dossierIdentitySchema,registerProtectedPages } from './migrations/002_dossier_identity.mjs'
 import { productionPipelineSchema } from './migrations/003_production_pipeline.mjs'
+import { crewDisplayLabelsSchema } from './migrations/004_crew_display_labels.mjs'
 
 const migrations = [
   { sql: initialSchema },
   { sql: dossierIdentitySchema, seed: registerProtectedPages },
   { sql: productionPipelineSchema },
+  { sql: crewDisplayLabelsSchema },
 ]
 export const LATEST_SCHEMA_VERSION = migrations.length
 

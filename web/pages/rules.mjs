@@ -2,6 +2,7 @@ import {el,row,line,muted,section,badge,can,command,chinaTime} from '../ui.mjs'
 
 export async function rules(ctx) {
   const data = await ctx.api('/rules/center')
+  if (!ctx.current()) return
   return el('div',{class:'columns'},section('05_一视频一档',muted('每部作品只绑定一份正式档案。'),
     data.directories.map(d=>line(el('strong',{},d.label),row('05_一视频一档 / '+d.label,muted(d.destinationId))))),
     el('div',{},data.rules.map(r=>{

@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
 import { assignCrew,scheduleEdit } from '../../shared/domain/schedule.mjs'
 import { normalizeText,readManuscripts } from '../../shared/parsers/manuscript.mjs'
-import { parseCloudLink } from '../../shared/parsers/cloud-links.mjs'
+import { parseHandoffLink } from '../../shared/parsers/cloud-links.mjs'
 import { objectPolicy } from '../auth/object-policy.mjs'
 import { deny } from '../auth/office-verifier.mjs'
 import { createCredentialVault } from '../security/credential-vault.mjs'
-import { allowed,bump,check,clean,conflict,date,evidence,ids,integer,parse,permit,principal,receipt,shape,version,video } from './workflow.mjs'
+import { allowed,bump,check,clean,conflict,date,evidence,found,ids,integer,parse,permit,principal,receipt,shape,version,video } from './workflow.mjs'
 
 const destinations = new Map([['duanzong_b','DZ'],['duanzong_c','TG'],['shanshi_b','SS']])
 function policy(mode) {
@@ -36,7 +36,9 @@ function issueNumber(ctx,prefix,day) {
 
 export function requireRole(ctx,id,person,...roles) {
   const actor = principal(ctx,person)
-  const policy = objectPolicy(ctx.db,actor,{ videoId:id })
+  const verified = ctx.selections?.get(person)
+  allowed(verified && Object.keys(actor).every(k=>actor[k]===verified[k]))
+  const policy = objectPolicy(ctx.db,actor,typeof id==='string' ? {videoId:id} : id)
   allowed(policy.domainRoles.some(r => roles.includes(r)))
   return actor
 }
@@ -56,9 +58,10 @@ export function createCard(ctx,b,parent=null) {
   const id = issueNumber(ctx,destinations.get(destinationId),day)
   db.prepare(`INSERT INTO videos(tenant_id,video_id,project_id,business_line,account_id) VALUES(?,?,?,?,?)`)
     .run(tenant,id,projectId,businessLine,accountId)
-  requireRole(ctx,id,shooter,'shooter')
-  requireRole(ctx,id,editor,'editor')
-  if (reviewer!==null) requireRole(ctx,id,reviewer,'acting_reviewer','ops','boss')
+  const project = { scope:'project',projectId,businessLine,accountId }
+  requireRole(ctx,project,shooter,'shooter')
+  requireRole(ctx,project,editor,'editor')
+  if (reviewer!==null) requireRole(ctx,project,reviewer,'acting_reviewer','ops','boss')
   assignCrew({ id },{ id:shooter,role:'shooter' },{ id:editor,role:'editor' })
   db.prepare(`INSERT INTO video_cards(tenant_id,video_id,destination_id,topic_title,business_date,creator_person_id,
     assigned_shooter_id,assigned_editor_id,assigned_reviewer_id,parent_video_id,remake_variable,
@@ -158,24 +161,31 @@ export function manuscripts(ctx,{ videoId }) {
   return { version:card.version,revisions }
 }
 
+export function manuscriptRevision(ctx,{videoId,revisionNo}) {
+  const card = video(ctx,videoId)
+  check(/^[1-9]\d*$/.test(revisionNo))
+  const row = found(ctx.db.prepare(`SELECT revision_no revisionNo,content_markdown contentMarkdown
+    FROM manuscript_revisions WHERE tenant_id=? AND video_id=? AND revision_no=?`)
+    .get(ctx.tenant,videoId,integer(Number(revisionNo),1)))
+  return {videoId,version:card.version,...row}
+}
+
 export function handoff(ctx,{ videoId },b) {
   shape(b,['rawVersion','shareText'])
   const { db,tenant,person,now } = ctx
   const card = video(ctx,videoId)
-  const old = db.prepare(`SELECT raw_version,credential_id FROM shoot_handoffs
+  const old = db.prepare(`SELECT raw_version,handoff_id FROM shoot_handoffs
     WHERE tenant_id=? AND video_id=? ORDER BY raw_version DESC LIMIT 1`).get(tenant,videoId)
   permit(ctx,{ videoId },old ? 'handoff.repair' : 'handoff.submit')
   conflict(integer(b.rawVersion)===(old?.raw_version ?? 0))
-  const { cleanUrl,passcode,kind } = parse(() => parseCloudLink(b.shareText),'INVALID_SHARE')
-  const url = new URL(cleanUrl)
-  check(kind==='share' && !url.hash && !/[#@ ]/.test(cleanUrl)
-    && [...url.searchParams].every(([key,value]) => ['surl','id','shareid','uk','usp'].includes(key) && /^[\w-]+$/.test(value))
-    && !/(?:pwd|passcode|password|code|提取码|密码)=/i.test(parse(() => decodeURIComponent(cleanUrl)))
-    && !(passcode && decodeURIComponent(cleanUrl).includes(passcode)),'INVALID_SHARE')
+  check(Buffer.byteLength(JSON.stringify(b))<=16384,'BODY_TOO_LARGE')
+  if (typeof b.shareText==='string' && /http:\/\//i.test(b.shareText)) deny(400,'HTTPS_REQUIRED')
+  const { cleanUrl,passcode } = parse(() => parseHandoffLink(b.shareText,{offline:ctx.offline}),'INVALID_SHARE')
+  check(parseHandoffLink(cleanUrl,{offline:ctx.offline}).cleanUrl===cleanUrl,'INVALID_SHARE')
   db.prepare(`UPDATE shoot_handoffs SET status='superseded',superseded_at=? WHERE tenant_id=? AND video_id=?
     AND status IN ('submitted','accepted')`).run(now,tenant,videoId)
-  if (old?.credential_id) db.prepare(`UPDATE media_credentials SET revoked_at=? WHERE tenant_id=? AND credential_id=?
-    AND revoked_at IS NULL`).run(now,tenant,old.credential_id)
+  if (old) db.prepare(`UPDATE media_credentials SET revoked_at=? WHERE tenant_id=? AND object_type='shoot_handoff'
+    AND object_id=? AND revoked_at IS NULL`).run(now,tenant,old.handoff_id)
   const handoffId = randomUUID(), rawVersion = b.rawVersion+1
   db.prepare(`INSERT INTO shoot_handoffs(tenant_id,video_id,raw_version,handoff_id,shooter_person_id,
     assigned_editor_id,share_url,status,created_at) VALUES(?,?,?,?,?,?,?,'submitted',?)`)

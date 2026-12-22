@@ -153,8 +153,11 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       if (route) {
         const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin,authorityClient,
           ruleReader:capabilities.feishu ? dependencies.ruleReader : undefined,
+          offline:!config.production && (dependencies.offline===true || dependencies.videoPrefix==='TEST-'),
           videoPrefix:dependencies.videoPrefix==='TEST-' ? 'TEST-' : '',
-          credentialKeys:dependencies.credentialKeys,credentialKeyVersion:dependencies.credentialKeyVersion },route,readBytes)
+          ownsKeys:config.credentialsEnabled===true,
+          getCredentials:config.credentialsEnabled ? ()=>config.readCredentialKeys() : config.production ? ()=>({}) :
+            ()=>({credentialKeys:dependencies.credentialKeys,credentialKeyVersion:dependencies.credentialKeyVersion}) },route,readBytes)
         if (result) send(result.status,result.body)
         return
       }
@@ -186,7 +189,8 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       send(404, { error: 'not_found' })
     } catch (error) {
       if (res.headersSent) return res.destroy()
-      if (error instanceof ServiceError) return send(error.status, { error: error.message })
+      if (error instanceof ServiceError) return send(error.status, { error: error.message,
+        ...error.message==='HTTPS_REQUIRED' && {hint:'请从百度网盘/阿里云盘重新复制 https:// 分享链接。'} })
       send(503, { error: 'SERVICE_UNAVAILABLE' })
     }
   })

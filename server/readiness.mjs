@@ -25,10 +25,20 @@ function safe(fn) {
   try { return !!fn() } catch { return false }
 }
 
+export function credentialsReady(config,db) {
+  return safe(()=>{
+    const {credentialKeys} = config.readCredentialKeys()
+    try {
+      return !db || db.prepare('SELECT DISTINCT key_version FROM media_credentials WHERE revoked_at IS NULL')
+        .all().every(row=>credentialKeys.has(row.key_version))
+    } finally { for (const key of credentialKeys.values()) key.fill(0) }
+  })
+}
+
 export function productionChecks({ config,mode,db,verifier,capabilities,storage }) {
   let queue = null
   const database = safe(() => {
-    if (mode!=='database' || !checkSchema(db) || LATEST_SCHEMA_VERSION!==3 || !protectionIntact(db)) return false
+    if (mode!=='database' || !checkSchema(db) || LATEST_SCHEMA_VERSION!==4 || !protectionIntact(db)) return false
     queue = db.prepare(`SELECT
       (SELECT count(*) FROM outbox_jobs WHERE status='pending') pendingOutboxJobs,
       (SELECT count(*) FROM worker_jobs WHERE status IN ('pending','retry')) pendingWorkerJobs,
@@ -46,6 +56,7 @@ export function productionChecks({ config,mode,db,verifier,capabilities,storage 
   const authority = authorityReady(config,'media-api')
   const recoveryHold = recoveryHeld(config)
   const checks = { database,stateDir,verifier:!!verifier,authority,requiredCapabilities,recoveryHold,queue }
-  const ready = database && stateDir && !!verifier && authority && requiredCapabilities && !recoveryHold
+  checks.credentials = config.credentialsEnabled===true && credentialsReady(config,db)
+  const ready = (!config.credentialsEnabled || checks.credentials) && database && stateDir && !!verifier && authority && requiredCapabilities && !recoveryHold
   return { status:ready ? 'ready' : 'unavailable',recoveryHold,checks }
 }

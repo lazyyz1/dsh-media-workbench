@@ -1,3 +1,4 @@
+import { LATEST_SCHEMA_VERSION } from '../server/db/migrate.mjs'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { lstatSync,mkdirSync,readdirSync,renameSync,rmdirSync,unlinkSync } from 'node:fs'
 import { dirname,join } from 'node:path'
@@ -59,7 +60,7 @@ export async function createBackup({ source,workRoot,root,mount,keepDays=14,now=
     results = verifyResults(copy,workRoot,work)
   } finally { copy.close() }
   const sums = await hashes(partial,[databaseName,assetsName,...results])
-  const manifest = { format:'dsh-media-v1',createdAt:new Date(now).toISOString(),schemaVersion:3,
+  const manifest = { format:'dsh-media-v1',createdAt:new Date(now).toISOString(),schemaVersion:LATEST_SCHEMA_VERSION,
     sourceId:sha256(source),sourceDirectoryId:sha256(dirname(source)),workId:sha256(workRoot),
     counts,resultCount:results.length,sha256:sums,
     keyCustody:'Keep decryption keys offline and separate. This snapshot contains private application data, not COS objects.' }

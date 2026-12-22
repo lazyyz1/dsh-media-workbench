@@ -157,3 +157,98 @@ test('代理片上传响应丢失后重启，按已记录意图回读并核对�
   assert.equal(db.prepare('SELECT count(*) n FROM media_assets').get().n,4)
   assert.deepEqual(await readdir(workRoot),[])
 })
+
+test('单遍与独立解码差分：快启源首中尾截断及仅 AAC 包损坏均拒绝',async t => {
+  const dir = await workspace(t)
+  const fast = join(dir,'fast.mp4')
+  await ffmpeg('-i',await synth(dir),'-c','copy','-movflags','+faststart',fast)
+  const data = await readFile(fast)
+  const { stdout } = await promisify(execFile)('ffprobe',['-v','error','-show_packets','-of','json',fast],{windowsHide:true})
+  const packets = JSON.parse(stdout).packets
+  const audio = packets.filter(p => p.codec_type==='audio')[30]
+  const video = packets.filter(p => p.codec_type==='video')
+  function corrupt(packet) {
+    const bytes = Buffer.from(data)
+    bytes.fill(255,+packet.pos,+packet.pos+Number(packet.size))
+    return bytes
+  }
+  for (const [index,bytes] of [data.subarray(0,+packets[0].pos+40),data.subarray(0,data.length/2),
+    data.subarray(0,-100),corrupt(audio),corrupt(video[0]),corrupt(video[24]),corrupt(video.at(-1))].entries()) {
+    const path = join(dir,index+'.mp4')
+    await writeFile(path,bytes)
+    // Frozen pre-change dual-stream decode gate, including nonempty stderr.
+    const prior = async()=>{
+      const {stderr} = await ffmpeg('-xerror','-filter_threads','2','-protocol_whitelist','file','-threads','2',
+        '-max_pixels','8847360','-max_streams','4','-format_whitelist','mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
+        '-i',path,'-map','0:v:0','-map','0:a:0','-f','null','-')
+      if (stderr.trim()) throw Error('FFMPEG_FAILED')
+    }
+    await assert.rejects(prior())
+    await assert.rejects(validateSourceVideo(path))
+    await assert.rejects(transcodeProxy720p(path,join(dir,index+'-out.mp4')))
+  }
+})
+
+test('单遍与独立校验差分：缺流时长、额外音轨、时长与字节限额均关闭',async t => {
+  const dir = await workspace(t)
+  const src = await synth(dir)
+  const extra = join(dir,'more.mp4'),unknown = join(dir,'tracks.mkv')
+  await ffmpeg('-i',src,'-map','0','-map','0:a','-c','copy',extra)
+  await ffmpeg('-i',src,'-c','copy',unknown)
+  for (const [file,limits] of [[extra,{}],[unknown,{}],[src,{maxDurationSec:1}],[src,{maxInputBytes:100}]]) {
+    await assert.rejects(validateSourceVideo(file,limits))
+    await assert.rejects(transcodeProxy720p(file,join(dir,'no.mp4'),limits))
+  }
+})
+
+test('单遍 60fps、变帧率逐帧时间戳与旋转方向保持',async t => {
+  const dir = await workspace(t)
+  const file = join(dir,'vfr.mp4'),rotated = join(dir,'rotated.mp4'),out = join(dir,'out.mp4')
+  await ffmpeg('-f','lavfi','-i','testsrc2=size=320x180:rate=60:duration=2','-f','lavfi','-i','sine=duration=2',
+    '-vf',"select='lt(t,1)+not(mod(n,2))'",'-fps_mode','passthrough','-c:v','libx264','-c:a','aac',file)
+  await ffmpeg('-display_rotation:v:0','90','-i',file,'-c','copy',rotated)
+  const src = await validateSourceVideo(rotated)
+  const proxy = await transcodeProxy720p(rotated,out)
+  assert.equal(proxy.height,1280)
+  assert.equal(src.rotationDeg%180,90)
+  async function pts(path) {
+    const {stdout} = await promisify(execFile)('ffprobe',['-v','error','-select_streams','v','-show_entries',
+      'packet=pts_time','-of','json',path],{ windowsHide:true })
+    return JSON.parse(stdout).packets.map(p => Number(p.pts_time)).sort((a,b)=>a-b)
+  }
+  const frames = await pts(rotated),actual = await pts(out)
+  assert.equal(frames.length,90)
+  assert.deepEqual(actual,frames)
+})
+
+for (const stop of ['revoked','recovery']) test('长转码定时复验立即中止且不上传 '+stop,{timeout:30000},async t=>{
+  const {db,root,worker,storage,enqueue} = await mediaFixture(t)
+  const source = join(root,'long.mp4'),workRoot = join(root,'work')
+  await mkdir(workRoot)
+  await ffmpeg('-f','lavfi','-i','testsrc2=size=320x180:rate=60:duration=30',
+    '-f','lavfi','-i','sine=duration=30','-c:a','aac','-c:v','libx264','-preset','ultrafast','-threads','2',source)
+  await enqueue(await readFile(source))
+  let start,halt=false,checks=0,writes=0
+  const handler = createMediaProcessingHandler({db,storage,workRoot,recheckMs:1000})
+  const get = storage.getObjectRange
+  storage.getObjectRange = async ref=>{
+    const result = await get(ref)
+    start=performance.now()
+    return result
+  }
+  storage.putObject = async()=>{ writes++; throw Error('unexpected upload') }
+  const due = ()=>start && performance.now()-start>=900
+  const status = await runOnce({...worker,handlers:{'media.process':handler},
+    blocked:()=>{ if (stop==='recovery' && due()) halt=true; return halt },
+    authorityClient:{async checkAuthorization(){
+      assert.equal(db.isTransaction,false)
+      if (due()) checks++
+      return {status:due() && stop==='revoked' ? 'INVALID' : 'VALID'}
+    }}})
+  assert.equal(status,stop==='revoked' ? 'cancelled' : 'retry')
+  assert.equal(checks,stop==='revoked' ? 1 : 0)
+  assert.equal(halt,stop==='recovery')
+  assert.equal(writes,0)
+  assert.equal(db.prepare('SELECT count(*) n FROM media_assets').get().n,0)
+  assert.deepEqual(await readdir(workRoot),[])
+})

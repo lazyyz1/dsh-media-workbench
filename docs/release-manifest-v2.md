@@ -1,16 +1,16 @@
 # 新媒体 v2 · Batch 4 生产候选清单
 
-本候选只供审阅和隔离验收。未提交的 Batch 4 没有独立 Git SHA。打包需包括新增文件，直接归档 HEAD 会遗漏本批。交接时核对 ZIP 的独立 SHA-256 及包内逐文件清单，签发时再记录获准提交的完整 SHA、构建人、时间和回退包摘要。
+本候选只供审阅和隔离验收。未提交的本轮修复 没有独立 Git SHA。打包需包括新增文件，直接归档 HEAD 会遗漏本批。交接时核对 ZIP 的独立 SHA-256 及包内逐文件清单，签发时再记录获准提交的完整 SHA、构建人、时间和回退包摘要。
 
 | 对象 | 核对值 | 发布约束 |
 | --- | --- | --- |
-| 新媒体 feat/media-v2 | Batch 3 `fe5e2dd4a4b313b13eea339e7112085fc6c6bf87` + Batch 4 工作树 | 新媒体单独发布 |
+| 新媒体 feat/media-v2 | `7ab004506bca3b5c64bd65e2a597a0ab6e431aa6` + 交接与审片修复工作树 | 新媒体单独发布 |
 | 新媒体 main 与 frontend-2026-12-18 | `d0bdc3991702cd79e95bed5f00cd0a4780a44cb2` | 冻结。附注标签用 `^{commit}` 核验 |
 | 办公底座 feat/office-external-plugin-media-1b | `d48a6561207d5293e2e804b2c15ad42bdf2fbf42` | 只读联测基线，不随媒体包发布 |
 | 现网参考 integration/sales-rebuild | `00e610c90944e62a1cdb7dabf480bca8db7cf820` | 仅本机引用。部署前由主机负责人在腾讯云核对实际运行目录、完整 HEAD SHA、构建摘要和未提交差异，确认办公插件能力已独立验收。不同或未知即暂停 |
 
 - 目标为 Ubuntu 24.04 CVM、Node.js 24 原生 ESM（本机 24.18.0），包版本 0.2.0。以原 `package-lock.json` 安装，唯一直接可选依赖 `cos-nodejs-sdk-v5@3.0.0`。不附带 node_modules、密钥、数据库或真实环境文件。外部能力及办公 Core、Gateway 的 `OFFICE_MEDIA_ENABLED` 初始均关闭。
-- SQLite Schema 3，依次为 `001_init.mjs`、`002_dossier_identity.mjs`、`003_production_pipeline.mjs`。本批不改迁移，无启动迁移。升级前先验证独立快照和回退路径。
+- SQLite Schema 4，依次为 `001_init.mjs`、`002_dossier_identity.mjs`、`003_production_pipeline.mjs`、`004_crew_display_labels.mjs`。只新增 004，无启动迁移。升级前先验证独立快照和回退路径。
 - 只读程序目录 `/opt/dsh-media-workbench`，凭据与分角色配置 `/etc/dsh-media`，库和冻结标记 `/var/lib/dsh-media`，工作结果与临时空间 `/var/cache/dsh-media`，独立挂载点下的备份 `/backup/dsh-media`。API 仅监听 127.0.0.1:3460。只通过已认证办公网关进入。三个服务共同受 dsh-media.slice 管束。
 - 本地门禁包括语法和前端扫描、完整离线测试、16 项办公联测、单独组合压测及版本保护核对。具体命令、恢复及回滚见[同机操作手册](runbook-tencent-cloud-cohost.md)。本机通过不构成以下签发证据。
 

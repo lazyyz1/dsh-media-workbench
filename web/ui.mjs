@@ -54,10 +54,65 @@ export function chooser(ctx) {
   const options = ctx.videos.map(v=>[v.videoId,v.videoId+' · '+v.topicTitle])
   return label('作品',select('video',options,ctx.video?.videoId,event=>ctx.select(event.target.value)))
 }
-export const crew = ()=>[field('topicTitle','作品主题'),field('businessDate','业务日期','date'),
-  field('assignedShooterId','拍摄员工 ID'),field('assignedEditorId','剪辑员工 ID'),
-  field('assignedReviewerId','审片员工 ID（可选）','text',{required:false}),
-  choice('publishPolicyMode','发布策略',Object.entries(modes))]
+function people(node,items,selected) {
+  const placeholder = node.required ? '请选择' : '暂不指定'
+  node.replaceChildren(el('option',{value:'',disabled:node.required,selected:true},placeholder),
+    ...items.map(({personId,displayName})=>el('option',{value:personId},displayName ? displayName+'（'+personId+'）' : personId)))
+  if (items.some(p=>p.personId===selected)) node.value=selected
+}
+
+export function crew(ctx,scopes,scopeControl) {
+  const shooter = select('assignedShooterId',[])
+  const editor = select('assignedEditorId',[])
+  const reviewer = select('assignedReviewerId',[])
+  reviewer.required=false
+  const note = muted('')
+  let active
+  async function update() {
+    active?.abort()
+    active = new AbortController()
+    const {signal} = active
+    for (const node of [shooter,editor,reviewer]) people(node,[])
+    const scope = scopes[scopeControl?.value ?? 0]
+    if (!scope) return
+    const {projectId,businessLine,accountId} = scope
+    note.textContent='正在核验可选成员…'
+    try {
+      const list = await ctx.api('/projects/'+projectId+'/lines/'+businessLine+'/accounts/'+accountId+'/crew-options',{signal})
+      if (signal.aborted || !ctx.current()) return
+      if (list.projectId!==projectId || list.businessLine!==businessLine || list.accountId!==accountId) throw Error()
+      people(shooter,list.shooters)
+      people(editor,list.editors)
+      people(reviewer,list.reviewers)
+      note.textContent='请分别选择拍摄和剪辑。'
+    } catch {
+      if (ctx.current() && !signal.aborted) note.textContent='无法读取可选成员，请核对范围和权限后刷新。'
+    }
+  }
+  scopeControl?.addEventListener('change',update)
+  update()
+  return [field('topicTitle','作品主题'),field('businessDate','业务日期','date'),
+    label('拍摄',shooter),label('剪辑',editor),label('审片（可选）',reviewer),note,
+    choice('publishPolicyMode','发布策略',Object.entries(modes))]
+}
+
+export function reviewerField(ctx,cut,delegate=false) {
+  const node = select(delegate ? 'actingReviewerId' : 'designatedReviewerId',[])
+  const note = muted('正在核验候选…')
+  const videoId = ctx.video.videoId,id = cut.cutVersionId
+  const path = '/videos/'+videoId+'/cuts/'+id+(delegate ? '/delegate-options' : '/reviewer-options')
+  people(node,[])
+  ctx.api(path).then(result=>{
+    if (!ctx.current()) return
+    if (result.videoId!==videoId || result.cutVersionId!==id) throw Error()
+    const rows = delegate ? result.delegates : result.reviewers
+    people(node,rows,delegate ? null : ctx.video.assignedReviewerId)
+    note.textContent=rows.length ? '' : '暂无符合条件的成员'
+  }).catch(error=>{
+    if (ctx.current()) note.textContent=error.code==='ASSET_CONFLICT' ? '请等待校验完成后刷新。' : '请核对当前版本与权限后刷新。'
+  })
+  return el('label',{},delegate ? '代审人' : '审片人',node,note)
+}
 export const manuscript = ()=>field('contentMarkdown','稿件正文','textarea',{placeholder:'标题：作品标题\n口播：正文内容'})
 export function taskRow(ctx,task) {
   const {taskId,version} = task

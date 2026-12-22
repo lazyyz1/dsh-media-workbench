@@ -1,3 +1,5 @@
+import { createDeliveryVault,auditAccessRefusal } from '../security/credential-vault.mjs'
+import * as crew from '../services/crew.mjs'
 import * as desk from '../services/workbench.mjs'
 import * as rules from '../services/rules.mjs'
 import { identifier,sha256 } from '../../shared/contracts/office-identity-v1.mjs'
@@ -20,6 +22,10 @@ const cut = v+'/cuts/:cutVersionId'
 const uploads = '/uploads/sessions'
 const session = uploads+'/:sessionId'
 const routes = [
+  ['GET','/projects/:projectId/lines/:businessLine/accounts/:accountId/crew-options','video.create',crew.crewOptions],
+  ['GET',cut+'/reviewer-options','cut.upload',crew.reviewerOptions],
+  ['GET',cut+'/delegate-options','delegation.write',crew.delegateOptions],
+  ['GET',v+'/manuscripts/:revisionNo','video.read',cards.manuscriptRevision],
   ['GET','/videos','video.list',desk.list],
   ['GET',v+'/detail','video.read',desk.detail],
   ['GET','/imports/ad-candidates','funds.read',ads.candidates],
@@ -43,8 +49,9 @@ const routes = [
   ['PATCH',v+'/publish-policy','policy.write',cards.changePolicy],
   ['POST',v+'/manuscripts','manuscript.write',cards.manuscript,262144],
   ['GET',v+'/manuscripts','video.read',cards.manuscripts],
-  ['POST',v+'/handoffs','handoff.submit',cards.handoff],
+  ['POST',v+'/handoffs','handoff.submit',cards.handoff,16384],
   ['POST','/handoffs/batch','handoff.batch',cards.handoff,524288],
+  ['POST',v+'/handoffs/:handoffId/access','handoff.access',null,16384],
   ['POST',v+'/handoffs/:handoffId/accept','handoff.accept',cards.accept],
   ['POST',v+'/cut-reservations','cut.reserve',editing.reserve],
   ['POST',v+'/cuts','cut.upload',editing.finalize],
@@ -134,6 +141,18 @@ function batch(env,route,key,body) {
 }
 
 export async function workflow(env,route,readBytes) {
+  try { return await dispatch(env,route,readBytes) }
+  catch (error) {
+    if (route.action!=='handoff.access' || env.refusalRecorded) throw error
+    const known = auditAccessRefusal(env.db,env.req,route.params)
+    if (known && error.status===401) deny(403,'FORBIDDEN')
+    throw error
+  } finally {
+    if (env.ownsKeys) for (const key of env.credentialKeys?.values() ?? []) key.fill(0)
+  }
+}
+
+async function dispatch(env,route,readBytes) {
   const { req,db,officeOrigin,authorityClient } = env
   const { action,method,params } = route
   const actor = localSession(req,db)
@@ -148,9 +167,9 @@ export async function workflow(env,route,readBytes) {
     return
   }
   if (action==='upload.progress') return { status:200,body:await uploadWorkflow(env,route,actor,{}) }
-  if (action==='ai.budget.read') {
+  if (action==='ai.budget.read' || method==='GET' && route.parts.at(-1).endsWith('-options')) {
     const current = await requireAuthorized(req,{ db,action,sensitive:true,authorityClient })
-    return { status:200,body:route.run({ db,actor:current,tenant:current.tenantId },params) }
+    return { status:200,body:route.run({ db,actor:current,tenant:current.tenantId,person:current.personId },params) }
   }
   if (method==='GET') return { status:200,body:route.run({ db,actor,tenant:actor.tenantId,person:actor.personId },params) }
   if (!officeOrigin || req.headers.origin!==officeOrigin || req.headers['x-csrf-token']!==sha256(req.headers.authorization))
@@ -169,6 +188,19 @@ export async function workflow(env,route,readBytes) {
   const refresh = action==='rules.refresh'
   await requireAuthorized(req,{ db,action:refresh ? rules.refreshAction(params.ruleKind) : action,sensitive:true,authorityClient })
   env.requireWritable?.()
+  if (['handoff.access','handoff.submit','handoff.batch'].includes(action)) {
+    try { Object.assign(env,env.getCredentials()) } catch { deny(503,'CREDENTIAL_UNAVAILABLE') }
+  }
+  if (action==='handoff.access') {
+    shape(body,['rawVersion'])
+    check(Number.isSafeInteger(body.rawVersion) && body.rawVersion>0)
+    const vault = createDeliveryVault(env)
+    let response
+    vault.read({...params,rawVersion:body.rawVersion},key,(shareUrl,plaintext)=>{
+      response = {shareUrl,...plaintext && {passcode:plaintext.toString('utf8')}}
+    })
+    return {status:200,body:response}
+  }
   if (refresh) return {status:200,body:await rules.refresh(env,params,key,body)}
   if (action==='handoff.batch') return batch(env,route,key,body)
   if (action==='funds.write') env.rows = prepareImport(body)
@@ -177,5 +209,7 @@ export async function workflow(env,route,readBytes) {
     clean(body.content,1048576)
     env.transcript = parse(() => parseTranscript(body.format,body.content),'INVALID_TRANSCRIPT')
   }
+  env.selections = await crew.checkSelections({...env,actor,tenant:actor.tenantId,person:actor.personId},route,body)
+  env.requireWritable?.()
   return writeOperation(env,route,key,sha256(raw),body)
 }

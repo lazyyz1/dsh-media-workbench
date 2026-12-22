@@ -19,8 +19,8 @@ export const readJson = path => JSON.parse(readFileSync(path,'utf8'))
 export const json = value => JSON.stringify(value,null,2)+'\n'
 
 export function inspectDatabase(db) {
-  // checkSchema also verifies all DDL and the contiguous 001..003 migration history.
-  ensure(checkSchema(db) && LATEST_SCHEMA_VERSION===3 && protectionIntact(db),'DATABASE_MISMATCH')
+  // checkSchema also verifies all DDL and the contiguous 001..004 migration history.
+  ensure(checkSchema(db) && LATEST_SCHEMA_VERSION===4 && protectionIntact(db),'DATABASE_MISMATCH')
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
   const counts = {}
   for (const {name} of tables) {
@@ -124,7 +124,7 @@ export async function verifySnapshot(dir) {
   ensure(readFileSync(safePath(join(root,'SHA256SUMS')),'utf8')===sumFile(sums),'CHECKSUM_MISMATCH')
   const manifest = readJson(join(root,manifestName))
   delete sums[manifestName]
-  ensure(manifest.format==='dsh-media-v1' && manifest.schemaVersion===3 && isDeepStrictEqual(sums,manifest.sha256)
+  ensure(manifest.format==='dsh-media-v1' && manifest.schemaVersion===LATEST_SCHEMA_VERSION && isDeepStrictEqual(sums,manifest.sha256)
     && manifest.resultCount===results.length,'MANIFEST_MISMATCH')
   return { manifest,results }
 }

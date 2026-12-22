@@ -61,6 +61,22 @@ export function lockedPair(ctx,cut) {
   return assets
 }
 
+export function reviewableUpload(ctx,p) {
+  const cut = current(ctx,p)
+  allowed(cut.editor_person_id===ctx.person)
+  const reservation = evidence(ctx,'cut.reserve',p.cutVersionId)
+  conflict(cut.status==='uploaded' && cut.stage==='fine_cut' && !cut.source_asset_id && !cut.proxy_asset_id &&
+    reservation?.videoId===p.videoId && reservation.stage===cut.stage)
+  raw(ctx,p.videoId,reservation.rawVersion)
+  const assets = ctx.db.prepare(`SELECT s.asset_id source,p.asset_id proxy FROM media_assets s
+    JOIN media_assets p USING(tenant_id,video_id,cut_version_id)
+    WHERE s.tenant_id=? AND s.video_id=? AND s.cut_version_id=? AND s.asset_kind='source_video'
+      AND p.asset_kind='proxy_720p' AND p.derived_from_asset_id=s.asset_id
+      AND s.lifecycle_status='verified' AND p.lifecycle_status='verified'`).get(ctx.tenant,p.videoId,p.cutVersionId)
+  conflict(assets,'ASSET_CONFLICT')
+  pair(ctx,cut,assets.source,assets.proxy)
+}
+
 export function finalize(ctx,{ videoId },b) {
   shape(b,['stage','cutVersionId','version','sourceAssetId','proxyAssetId'],['designatedReviewerId'])
   const { cutVersionId,stage,designatedReviewerId:reviewer=null } = b

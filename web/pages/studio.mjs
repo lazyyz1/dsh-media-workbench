@@ -1,8 +1,8 @@
 import {parseTranscriptText} from '../shared/transcript.mjs'
 import {createUploader} from '../uploader.mjs'
 import {createPlayer,rates} from '../player.mjs'
-import {el,section,row,line,button,muted,fold,field,choice,select,chooser,form,command,can,taskRow,
-  status,stages,chinaTime,epoch} from '../ui.mjs'
+import {el,section,row,line,button,muted,badge,fold,field,choice,select,chooser,form,command,can,taskRow,
+  reviewerField,status,stages,chinaTime,epoch} from '../ui.mjs'
 
 export function transcriptPreview(format,content) {
   const parsed = parseTranscriptText(format,content)
@@ -30,8 +30,10 @@ function transcript(ctx,cut,path) {
     try { preview.textContent = transcriptPreview(format.value,content.value) }
     catch { preview.textContent = '无法解析，请核对格式和时间轴。' }
   }
-  content.oninput = format.onchange = show
+  let sequence=0
+  content.oninput = format.onchange = ()=>{ sequence++; show() }
   formNode.elements.file.onchange = async event=>{
+    const index=++sequence
     const input = event.target.files[0]
     if (!input) return
     content.value = ''
@@ -40,9 +42,11 @@ function transcript(ctx,cut,path) {
       const ext = input.name.includes('.') ? input.name.split('.').at(-1).toLowerCase() : ''
       if (!['txt','srt','vtt'].includes(ext)) throw Error()
       format.value = ext
-      content.value = new TextDecoder('utf-8',{fatal:true}).decode(await input.arrayBuffer())
+      const bytes = await input.arrayBuffer()
+      if (!ctx.current() || index!==sequence) return
+      content.value = new TextDecoder('utf-8',{fatal:true}).decode(bytes)
       show()
-    } catch { preview.textContent = '请使用不超过 1 MiB 的 UTF-8 格式 .srt / .vtt / .txt 文件。' }
+    } catch { if (ctx.current() && index===sequence) preview.textContent = '请使用不超过 1 MiB 的 UTF-8 格式 .srt / .vtt / .txt 文件。' }
   }
   box.append(formNode)
   return box
@@ -56,11 +60,13 @@ function upload(ctx,v,cut,path) {
   },'cancel')
   cancel.hidden = true
   const uploader = createUploader(ctx.api,{progress:s=>{
+    if (!ctx.current()) return
     cancel.hidden = s.status!=='uploading'
     if (s.total) bar.value = s.loaded/s.total
     info.textContent = s.total ? '已上传 '+Math.round(bar.value*100)+'%' :
       s.status==='completing' ? '服务端正在合并…' : 'Worker 校验 · '+(s.jobStatus ?? '排队中')
   }})
+  ctx.cleanup(uploader.close)
   const options = cut.sessions.map(s=>[s.sessionId,(s.status==='completed' ? '查询校验结果' : '续传')+
     ' · '+s.expectedSizeBytes+' 字节 · '+s.sessionId.slice(0,8)])
   const session = choice('session','上传会话',[['new','新建上传'],...options],options[0]?.[0] ?? 'new')
@@ -75,7 +81,7 @@ function upload(ctx,v,cut,path) {
     } catch (error) {
       if (error.name==='AbortError') return '已停止本次传输，已刷新会话。'
       throw error
-    } finally {cancel.hidden = true}
+    } finally { if (ctx.current()) cancel.hidden = true }
   })
   const ready = cut.sessions.filter(s=>s.status==='completed')
   const pending = cut.sessions.filter(s=>['initiated','uploading'].includes(s.status))
@@ -87,7 +93,7 @@ function upload(ctx,v,cut,path) {
       return ctx.write(url+'/abort',{sessionVersion:current.sessionVersion})
     })))),ready.length>0 && form(ctx,cut.stage==='fine_cut' ? '绑定并送审' : '绑定初剪',[
     choice('session','合并完成的会话',ready.map(s=>[s.sessionId,s.sessionId.slice(0,8)+' · '+s.expectedSizeBytes+' 字节'])),
-    cut.stage==='fine_cut' && field('designatedReviewerId','审片员工 ID','text',{value:v.assignedReviewerId})
+    cut.stage==='fine_cut' && reviewerField(ctx,cut)
   ],async ({session,...b})=>{
     const verified = await ctx.api('/uploads/sessions/'+session)
     if (verified.jobStatus!=='succeeded' || verified.cutVersionId!==cut.cutVersionId) throw Error('本版尚未通过 Worker 校验。')
@@ -117,7 +123,8 @@ function review(ctx,cut,path) {
   }
   for (const item of cut.notes) {
     const url = path+'/review-notes/'+item.noteId
-    panel.append(line(row(severity[item.severity],item.timecodeMs+' ms',status(item.status)),item.body,
+    panel.append(line(row(badge(severity[item.severity],item.severity==='must_fix' ? 'bad' : ''),
+      muted(item.timecodeMs+' ms'),status(item.status)),item.body,
       item.waiverReason && muted('豁免依据 · '+item.waiverReason),
       can(cut,'review.note') && item.status==='open' && row(
         command(ctx,'确认解决',url,{status:'resolved'},'PATCH'),
@@ -127,7 +134,7 @@ function review(ctx,cut,path) {
   for (const d of cut.delegations) panel.append(row('代审 '+d.actingReviewerId,'至 '+chinaTime(d.expiresAt),
     delegate && command(ctx,'撤销委派',path+'/delegations/'+d.delegationId,{},'DELETE')))
   if (delegate) panel.append(fold('委派临时代审',form(ctx,'委派此版',[
-    field('actingReviewerId','代审员工 ID'),field('expiresAt','有效至（7 天内）','datetime-local')
+    reviewerField(ctx,cut,true),field('expiresAt','有效至（7 天内）','datetime-local')
   ],b=>ctx.write(path+'/delegations',{...b,expiresAt:epoch(b.expiresAt)}))))
   if (can(cut,'review.approve')) panel.append(command(ctx,'确认终审',path+'/approve',{version:cut.version},'POST',
     '确认完成 v'+cut.cutNo+' 精剪审片并锁定双资产？'))
@@ -164,10 +171,10 @@ export function studio(ctx) {
       ],async b=>{
         if (!confirm('确认预留新版本？')) throw Error('未创建新版本。')
         const data = await ctx.write(path+'/cut-reservations',{...b,rawVersion:v.handoff.rawVersion})
-        ctx.state.cutId=data.cutVersionId
+        if (ctx.current()) ctx.state.cutId=data.cutVersionId
       })),can(cut,'upload.initiate') && upload(ctx,v,cut,path),cut && transcript(ctx,cut,url))))
 }
 function choiceVersion(ctx,v,cut) {
   return el('label',{},'成片版本',select('cut',v.cuts.map(c=>[c.cutVersionId,stages[c.stage]+' v'+c.cutNo]),
-    cut.cutVersionId,event=>{ctx.state.cutId=event.target.value;ctx.reload()}))
+    cut.cutVersionId,event=>{ if (ctx.current()) { ctx.state.cutId=event.target.value; ctx.reload() } }))
 }

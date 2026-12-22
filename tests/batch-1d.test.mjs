@@ -20,7 +20,7 @@ test('真实 v1 升级保留历史双档、只读审计、逐版本回滚与幂�
   assert.throws(() => migrateDatabase(db), /test failure/)
   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='dossier_bindings_v2'").get().n,0)
   db.exec('DROP TRIGGER fail')
-  for (let i=0;i<2;i++) assert.equal(migrateDatabase(db),3)
+  for (let i=0;i<2;i++) assert.equal(migrateDatabase(db),4)
   assert.equal(db.prepare('SELECT applied_at FROM schema_migrations WHERE version=1').get().applied_at,123)
   assert.equal(db.prepare('SELECT count(*) n FROM dossier_bindings').get().n,2)
   assert.equal(db.prepare('SELECT count(*) n FROM dossier_bindings_v2').get().n,0)

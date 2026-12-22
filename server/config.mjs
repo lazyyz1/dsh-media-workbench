@@ -1,3 +1,6 @@
+import { closeSync,constants,fstatSync,lstatSync,openSync,readFileSync,realpathSync } from 'node:fs'
+import { isAbsolute,resolve } from 'node:path'
+import { identifier } from '../shared/contracts/office-identity-v1.mjs'
 import { spaceId } from './feishu/kb-targets.mjs'
 import { validateCosEndpoint } from './storage/storage-contract.mjs'
 import { createTencentCosAdapter } from './storage/tencent-cos.mjs'
@@ -80,5 +83,44 @@ export function loadConfig(env = process.env) {
     }
   }
   if (config.apiAuthorityFile && config.workerAuthorityFile) throw new Error('Configure only this service identity')
+  const enabled = env.MEDIA_API_CREDENTIALS_ENABLED ?? 'false'
+  if (!['true','false'].includes(enabled) || config.workerAuthorityFile &&
+      Object.keys(env).some(k=>k.startsWith('MEDIA_API_CREDENTIAL'))) throw new Error('Invalid credential configuration')
+  if (enabled==='true') {
+    const version = env.MEDIA_API_CREDENTIAL_KEY_VERSION,file = env.MEDIA_API_CREDENTIAL_KEY_FILE
+    const history = env.MEDIA_API_CREDENTIAL_HISTORY_JSON || '[]'
+    config.credentialsEnabled = true
+    Object.defineProperty(config,'readCredentialKeys',{value:()=>loadKeys({version,file},history,config.apiAuthorityFile)})
+  }
   return Object.freeze(config)
+}
+
+// Files contain exactly 32 binary bytes. Only the API can open this key ring.
+// No file names, versions or OS errors cross the configuration boundary.
+function loadKeys(primary,history,authority) {
+  const keys = new Map()
+  function ensure(ok) { if (!ok) throw Error() }
+  try {
+    const prior = JSON.parse(history)
+    ensure(Array.isArray(prior) && prior.length<=16)
+    for (const entry of [primary,...prior]) {
+      const {version,file} = entry
+      ensure(Object.keys(entry).length===2 && identifier(version) && !keys.has(version) &&
+        isAbsolute(file) && realpathSync(file)===resolve(file) && file!==authority &&
+        !/(^|[\\/])dsh-sales([\\/]|$)|\.auth$/i.test(file) && lstatSync(file).isFile())
+      const fd = openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      try {
+        const info = fstatSync(fd)
+        ensure(info.isFile() && info.nlink===1 && info.size===32 && (process.platform==='win32' ||
+          info.uid===process.getuid() && [0o400,0o600].includes(info.mode & 0o7777)))
+        const bytes = readFileSync(fd)
+        ensure(bytes.length===32 && bytes.some(b=>b!==0) && ![...keys.values()].some(key=>key.equals(bytes)))
+        keys.set(version,bytes)
+      } finally { closeSync(fd) }
+    }
+    return {credentialKeys:keys,credentialKeyVersion:primary.version}
+  } catch {
+    for (const key of keys.values()) key.fill(0)
+    throw new Error('CREDENTIAL_UNAVAILABLE')
+  }
 }

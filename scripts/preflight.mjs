@@ -2,6 +2,7 @@ import { accessSync, constants, lstatSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
+import { credentialsReady } from '../server/readiness.mjs'
 import { loadConfig } from '../server/config.mjs'
 import { authorityReady } from '../server/auth/authorization.mjs'
 import { createOfficeVerifier } from '../server/auth/office-verifier.mjs'
@@ -57,14 +58,14 @@ export function validateEnvironment(role,env) {
   return config
 }
 
-export async function verifyReady(url,request=fetch) {
+export async function verifyReady(url,request=fetch,requireCredentials=false) {
   ensure(/^http:\/\/127\.0\.0\.1:\d{1,5}\/readyz$/.test(url))
   const res = await request(url,{ redirect:'error',signal:AbortSignal.timeout(5000) })
   ensure(res.status===200)
   const body = await res.json()
   const c = body.checks
   ensure(body.service==='media-api' && body.status==='ready' && body.mode==='database' &&
-    body.recoveryHold===false && c?.recoveryHold===false &&
+    typeof c?.credentials==='boolean' && (!requireCredentials || c.credentials) && body.recoveryHold===false && c?.recoveryHold===false &&
     ['database','stateDir','verifier','authority','requiredCapabilities'].every(k => c[k]===true)
     && ['pendingOutboxJobs','pendingWorkerJobs','deadLetterJobs','unknownExternalOps','reconciliationAiJobs']
       .every(k => Number.isSafeInteger(c.queue?.[k]) && c.queue[k]>=0))
@@ -90,6 +91,9 @@ export async function preflight({ role,env=process.env,readyzUrl,liveCos=false,r
   }
   let config
   check('environment',() => (config=validateEnvironment(role,env)))
+  if (role==='api') optional.credentialsEnabled = env.MEDIA_API_CREDENTIALS_ENABLED==='true'
+  if (optional.credentialsEnabled)
+    check('credentials',()=>checks.environment && checks.salesIsolation!==false && credentialsReady(config))
   if (checks.environment && checks.salesIsolation!==false && role!=='host') {
     if (role==='backup') {
       check('paths',() => file(config.root,'dir') && file(config.workRoot,'readonly') && file(config.source,'source'))
@@ -103,7 +107,7 @@ export async function preflight({ role,env=process.env,readyzUrl,liveCos=false,r
   }
   const passed = () => Object.values(checks).every(Boolean)
   if (readyzUrl!==undefined) {
-    try { checks.readyz = passed() && await verifyReady(readyzUrl,probes.request) } catch { checks.readyz=false }
+    try { checks.readyz = passed() && await verifyReady(readyzUrl,probes.request,config?.credentialsEnabled) } catch { checks.readyz=false }
   }
   if (liveCos===true) {
     try {
