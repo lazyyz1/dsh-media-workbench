@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
 import { check,conflict,date,ids,permit,receipt,shape,version,video } from '../services/workflow.mjs'
+import { normalizeSelection,resolveSelection } from '../services/archive-scope.mjs'
 import { insertApproval } from './cost-ledger.mjs'
-import { activeTranscript,asset,currentCut,taskHash,reusableApproval } from './evidence.mjs'
+import { activeTranscript,asset,currentCut,taskHash,reusableApproval,reusableCampaignApproval } from './evidence.mjs'
 import { readActiveRules } from '../feishu/kb-rules-reader.mjs'
 
 export function rules(db,tenantId) {
@@ -21,7 +22,7 @@ export function approvedManuscript(db,scope) {
 // The immutable worker input pins the entire permitted evidence set. No provider, URL,
 // raw prompt, financial values or credentials are accepted as part of the queue payload.
 export function approvePipeline(ctx,{ videoId,cutVersionId },body) {
-  shape(body,['videoVersion','cutVersion','budgetMonth','tasks'],['ad','snapshotId','salesSummaryId','reuseWorkerJobId'])
+  shape(body,['videoVersion','cutVersion','budgetMonth','tasks'],['ad','snapshotId','salesSummaryId','reuseWorkerJobId','reuseCampaignWorkerJobId','snapshotIds','salesSummaryIds','organicReportIds'])
   const { db,actor,tenant:tenantId,now } = ctx
   const card = video(ctx,videoId,'dossier.sync')
   permit(ctx,{ videoId,cutVersionId },'funds.write')
@@ -34,9 +35,10 @@ export function approvePipeline(ctx,{ videoId,cutVersionId },body) {
   const jobs = {}
   check(Array.isArray(body.tasks) && body.tasks.length<=4)
   const reuseWorkerJobId = body.reuseWorkerJobId ?? null
+  const reuseCampaignWorkerJobId = body.reuseCampaignWorkerJobId ?? null
   if (reuseWorkerJobId!==null) {
     ids(reuseWorkerJobId)
-    check(!body.tasks.length && !body.ad && transcript)
+    check(body.tasks.every(b=>b?.task==='campaign_review_v1') && body.tasks.length<=1 && !body.ad && transcript)
     const prior = reusableApproval(db,actor,videoId,card.version,reuseWorkerJobId)
     conflict(prior.transcriptId===transcript.transcript_id && prior.cutVersionId===cutVersionId &&
       (!prior.transcriptHash || prior.transcriptHash===transcript.content_sha256),'STALE_ANALYSIS')
@@ -44,7 +46,7 @@ export function approvePipeline(ctx,{ videoId,cutVersionId },body) {
   } else check(body.tasks.length>0)
   for (const bill of body.tasks) {
     shape(bill,['task','estimatedFen','approvedLimitFen'])
-    check(['video_story_analysis','policy_risk_review','ad_snapshot_extract','doubao_asr'].includes(bill.task)
+    check(['video_story_analysis','policy_risk_review','campaign_review_v1','ad_snapshot_extract','doubao_asr'].includes(bill.task)
       && typeof bill.task==='string' && !jobs[bill.task])
     jobs[bill.task] = randomUUID()
   }
@@ -78,12 +80,26 @@ export function approvePipeline(ctx,{ videoId,cutVersionId },body) {
     check(story && db.prepare(`SELECT 1 FROM sales_quality_summaries JOIN short_links USING(tenant_id,video_id,short_link_id)
       WHERE tenant_id=? AND video_id=? AND account_id=? AND summary_id=?`).get(tenantId,videoId,card.account_id,salesSummaryId))
   }
+  const multi=['snapshotIds','salesSummaryIds','organicReportIds'].some(k=>Object.hasOwn(body,k))
+  const selection=normalizeSelection(body)
+  if (multi) check(story && cut.stage==='fine_cut' && cut.status==='approved','APPROVAL_REQUIRED')
+  const scope=story?resolveSelection(ctx,card,selection):null
+  if (reuseCampaignWorkerJobId!==null) {
+    ids(reuseCampaignWorkerJobId)
+    check(!jobs.campaign_review_v1 && multi && scope?.scopeHash && transcript,'TASK_SCOPE_MISMATCH')
+    const priorCampaign = reusableCampaignApproval(db,actor,videoId,card.version,reuseCampaignWorkerJobId,scope.scopeHash)
+    conflict(priorCampaign.transcriptId===transcript.transcript_id && priorCampaign.cutVersionId===cutVersionId &&
+      (!priorCampaign.transcriptHash || priorCampaign.transcriptHash===transcript.content_sha256),'STALE_ANALYSIS')
+    jobs.campaign_review_v1 = priorCampaign.jobs.campaign_review_v1
+  }
   const { banned,pacing } = rules(db,tenantId)
   // Human confirmation can advance the table projection without changing the cut or the video.
   const last = db.prepare(`SELECT max(json_extract(input_snapshot_json,'$.projectionVersion')) n FROM worker_jobs
     WHERE tenant_id=? AND video_id=? AND action='dossier.sync'`).get(tenantId,videoId).n
   const projectionVersion = Math.max(card.version,(last ?? 0)+1)
-  const input = { ...base,jobs,frames,ad,audioId:audio[0] ?? null,snapshotId,salesSummaryId,reuseWorkerJobId,projectionVersion,
+  const input = { ...base,jobs,frames,ad,audioId:audio[0] ?? null,snapshotId,salesSummaryId,reuseWorkerJobId,
+    ...reuseCampaignWorkerJobId && { reuseCampaignWorkerJobId },projectionVersion,
+    ...multi && {...selection,scopeHash:scope.scopeHash},
     manuscriptHash:approvedManuscript(db,base)?.content_sha256 ?? null,
     transcriptId:transcript?.transcript_id ?? jobs.doubao_asr ?? null,transcriptHash:transcript?.content_sha256 ?? null,
     bannedId:banned.snapshotId ?? null,pacingId:pacing.snapshotId ?? null }

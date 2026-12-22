@@ -1,6 +1,13 @@
+import { productionHistory } from './production-history.mjs'
+import { reviewExtras } from './editing.mjs'
+import { attachLabels } from './person-labels.mjs'
+import { intake,lastRevision,reservedRawVersion,revisionKey,shootTime } from './production-state.mjs'
+import { readReason } from './return-reason.mjs'
+import { hasPreview } from '../storage/frame-preview.mjs'
 import { objectPolicy,reviewMandate } from '../auth/object-policy.mjs'
 import { allowed,evidence,found,permit } from './workflow.mjs'
-import { performance } from './performance.mjs'
+import { normalizeSelection } from './archive-scope.mjs'
+import { performance,organicReports } from './performance.mjs'
 import { labels } from './rules.mjs'
 import { buildExternalWritingBrief } from '../../shared/contracts/dossier-v2.mjs'
 import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
@@ -32,8 +39,9 @@ function syncState({db,tenant},id,full) {
     WHERE ${scope} AND action='dossier.sync' ORDER BY created_at DESC,rowid DESC`).all(...key)
   const latest = jobs[0]
   const status = ['CREATE_UNKNOWN','MANUAL_REVIEW'].includes(operation?.status) ? operation.status :
-    latest && latest.createdAt>Math.max(binding?.updatedAt ?? 0,operation?.updatedAt ?? 0) ? latest.status :
-    operation && !['VERIFIED','FAILED'].includes(operation.status) ? operation.status :
+    binding?.status==='partial' ? 'partial' :
+    latest && latest.status!=='succeeded' ? latest.status :
+    operation && operation.status!=='VERIFIED' ? operation.status :
     binding?.status ?? operation?.status ?? latest?.status ?? 'idle'
   if (!full) return {status}
   const conflicts = []
@@ -54,7 +62,9 @@ function tasks(ctx,id,full) {
   const {db,actor,tenant} = ctx
   const rows = db.prepare(`SELECT publish_task_id taskId,platform,account_id accountId,publish_policy_mode publishPolicyMode,
     assigned_publisher_id assignedPublisherId,actual_publisher_id actualPublisherId,recorded_by_person_id recordedByPersonId,
-    published_at publishedAt,status,version,approval_id approvalId FROM publish_tasks WHERE ${scope} ORDER BY created_at`).all(tenant,id)
+    published_at publishedAt,status,version,approval_id approvalId
+    ${ctx.original?',created_at createdAt,updated_at updatedAt,platform_post_id platformPostId':''}
+    FROM publish_tasks WHERE ${scope} ORDER BY created_at`).all(tenant,id)
   return rows.flatMap(task => {
     const target = {videoId:id,accountId:task.accountId,platform:task.platform,publishTaskId:task.taskId}
     const grant = objectPolicy(db,actor,target)
@@ -91,6 +101,33 @@ function cuts(ctx,card,grant,full) {
     if (transcript) transcript.asrSkipped = transcript.source==='editor_upload'
     const cut = {cutVersionId,cutNo:row.cut_no,stage:row.stage,status:row.status,version:row.version,
       designatedReviewerId:row.designated_reviewer_id,transcript}
+    if(ctx.original){
+      cut.editorPersonId=row.editor_person_id
+      cut.durationMs=row.source_asset_id?db.prepare(`SELECT duration_ms FROM media_assets WHERE tenant_id=? AND video_id=?
+        AND cut_version_id=? AND asset_id=? AND asset_kind='source_video' AND lifecycle_status='verified'`)
+        .get(...args,row.source_asset_id)?.duration_ms??null:null
+      const submitted=db.prepare(`SELECT created_at submittedAt FROM media_audit_events WHERE tenant_id=?
+        AND action='cut.upload' AND object_id=? AND json_valid(status)
+        AND json_extract(status,'$.result.videoId')=? ORDER BY rowid DESC LIMIT 1`).get(tenant,cutVersionId,card.videoId)
+      cut.submittedAt=submitted?.submittedAt??null
+    }
+    if (ctx.enhanced) {
+      const raw=reservedRawVersion(db,tenant,card.videoId,cutVersionId)
+      const current=card.handoff?.rawVersion
+      const counts=db.prepare(`SELECT count(*) openNoteCount,count(*) FILTER(WHERE severity='must_fix') openMustFixCount
+        FROM review_notes WHERE ${scope} AND cut_version_id=? AND status='open'`).get(...args)
+      const approval=db.prepare(`SELECT approval_id,decision FROM approvals WHERE ${scope} AND cut_version_id=?
+        ORDER BY approval_version DESC LIMIT 1`).get(...args)
+      Object.assign(cut,counts,{sourceBound:row.source_asset_id!=null,
+        rawBindingStatus:!Number.isSafeInteger(raw) || !current ? 'unknown' :
+          raw===current && card.handoff.status==='accepted' ? 'current' : 'stale',
+        approvalId:approval?.approval_id ?? null,approvalDecision:approval?.decision ?? null,
+        returnReason:approval?.decision==='rejected' ? readReason(ctx,'review.return',approval.approval_id,card.videoId) : null,
+        actingForReview:!i && grant.allowedActions.includes('review.note') &&
+          typeof reviewMandate(db,actor,video,video,row,grant.domainRoles,Date.now())==='string'})
+      if (!i && cut.sourceBound && cut.rawBindingStatus==='current' &&
+          hasPreview(ctx,{videoId:card.videoId,cutVersionId})) cut.hasPreview=true
+    }
     if (!full) return cut
     const actions = i ? [] : grant.allowedActions.filter(a=>/^(review\.|approval\.|delegation\.|transcript\.)/.test(a))
     const proxy = row.proxy_asset_id && db.prepare(`SELECT 1 FROM media_assets WHERE ${scope} AND cut_version_id=?
@@ -111,7 +148,8 @@ function cuts(ctx,card,grant,full) {
           actor.grantVersion,actor.authzVersion,Date.now())
     }
     cut.notes = db.prepare(`SELECT note_id noteId,timecode_ms timecodeMs,severity,body,status,waiver_reason waiverReason,
-      author_person_id authorPersonId,resolved_by_person_id resolvedByPersonId FROM review_notes
+      author_person_id authorPersonId,resolved_by_person_id resolvedByPersonId
+      ${ctx.original?',created_at createdAt,updated_at updatedAt':''} FROM review_notes
       WHERE ${scope} AND cut_version_id=? ORDER BY timecode_ms`).all(...args)
     cut.delegations = []
     if (!i && row.status==='ready_for_review') {
@@ -130,30 +168,60 @@ function cuts(ctx,card,grant,full) {
     cut.approval = db.prepare(`SELECT approval_id approvalId,approval_version approvalVersion,decision,
       reviewer_person_id reviewerId,created_at createdAt FROM approvals WHERE ${scope} AND cut_version_id=?
       ORDER BY approval_version DESC LIMIT 1`).get(...args) ?? null
+    if (ctx.enhanced) reviewExtras(ctx,card.videoId,cut)
+    if (ctx.enhanced && cut.rawBindingStatus!=='current') {
+      delete cut.sessions
+      return {...cut,allowedActions:actions.filter(a=>a!=='transcript.upload' && a!=='upload.initiate')}
+    }
     return {...cut,allowedActions:actions}
   })
+}
+
+function revisionView(ctx,id,row) {
+  if (!row) return null
+  const returnReason=['draft','superseded'].includes(row.reviewStatus) ?
+    readReason(ctx,'manuscript.review',revisionKey(id,row.revisionNo),id) : null
+  return {...row,reviewStatus:row.reviewStatus==='draft' && returnReason ? 'returned' : row.reviewStatus,returnReason}
 }
 
 function summary(ctx,card,grant,full) {
   const {db,tenant} = ctx
   const id = card.videoId
+  if(ctx.original) card.creatorPersonId=db.prepare('SELECT creator_person_id FROM video_cards WHERE '+scope).get(tenant,id).creator_person_id
   const handoff = db.prepare(`SELECT handoff_id handoffId,raw_version rawVersion,status,accepted_at acceptedAt,
     created_at createdAt FROM shoot_handoffs WHERE ${scope} ORDER BY raw_version DESC LIMIT 1`).get(tenant,id) ?? null
   const versions = cuts(ctx,{...card,handoff},grant,full)
-  const {allowedActions,canViewFunds} = grant
+  const schedule=evidence(ctx,'schedule.write',id)
+  if (ctx.enhanced) {
+    card.production=productionHistory(ctx,id,full)
+    if (card.parentVideoId && !objectPolicy(db,ctx.actor,{videoId:card.parentVideoId}).allowedActions.includes('video.read'))card.parentVideoId=null
+    const creation=intake(db,tenant,id)
+    card.manuscriptRequired=creation.manuscriptRequired
+    card.shootAt=shootTime(creation,schedule)
+    card.latestManuscript=revisionView(ctx,id,lastRevision(db,tenant,id))
+    if (handoff) handoff.returnReason=handoff.status==='rejected' ? readReason(ctx,'handoff.reject',handoff.handoffId,id) : null
+  }
+  const {canViewFunds} = grant
+  const allowedActions = ctx.enhanced && versions[0]?.rawBindingStatus!=='current' ?
+    grant.allowedActions.filter(a=>a!=='transcript.upload') : grant.allowedActions
   return {...card,label:labels[card.destinationId],allowedActions,canViewFunds,handoff,
-    due:evidence(ctx,'schedule.write',id)?.due ?? null,latestCut:versions[0] ?? null,...full && {cuts:versions},
+    due:schedule?.due ?? null,latestCut:versions[0] ?? null,...full && {cuts:versions},
     publishTasks:tasks(ctx,id,full),sync:syncState(ctx,id,full)}
 }
 
-export function list(ctx,{destinationId}) {
+export function workbenchScopes(ctx) {
   const {db,tenant,actor} = ctx
   const access = objectPolicy(db,actor,{scope:'center'})
   allowed(access.domainRoles.length)
-  const scopes = accounts(ctx).flatMap(account=>{
+  return accounts(ctx).flatMap(account=>{
     const {allowedActions} = objectPolicy(db,actor,{...account,scope:'project'})
     return allowedActions.length ? [{...account,allowedActions}] : []
   })
+}
+
+export function list(ctx,{destinationId}) {
+  const {db,tenant,actor}=ctx
+  const scopes=workbenchScopes(ctx)
   const rows = db.prepare(cards+` WHERE v.tenant_id=? AND (? IS NULL OR destination_id=?)
     ORDER BY business_date DESC,c.created_at DESC,v.video_id`).all(tenant,destinationId ?? null,destinationId ?? null)
   const videos = []
@@ -162,6 +230,33 @@ export function list(ctx,{destinationId}) {
     if (grant.allowedActions.includes('video.read')) videos.push(summary(ctx,row,grant,false))
   }
   return {videos,scopes,allowedActions:[...new Set(scopes.flatMap(s=>s.allowedActions))]}
+}
+
+// A completed document is scoped to the inputs of one verified run. New
+// daily reports or sales feedback do not increment the card's version.
+function archiveCoverage(ctx,card,sales) {
+  const {binding}=card.sync
+  if (!binding?.completeVersion || binding.status!=='synced') return
+  const row=ctx.db.prepare(`SELECT w.input_snapshot_json raw,w.input_sha256 hash
+    FROM worker_jobs w JOIN media_audit_events a ON a.tenant_id=w.tenant_id AND a.person_id=w.person_id
+      AND a.action='pipeline.complete' AND a.object_id=w.worker_job_id AND a.status='synced'
+    WHERE w.tenant_id=? AND w.video_id=? AND w.video_version=? AND w.account_id=?
+      AND w.project_id=? AND w.business_line=? AND w.action='dossier.sync' AND w.status='succeeded'
+    ORDER BY a.rowid DESC LIMIT 1`).get(ctx.tenant,card.videoId,binding.completeVersion,card.accountId,card.projectId,card.businessLine)
+  if(!row || sha256(row.raw)!==row.hash)return
+  const snapshot=JSON.parse(row.raw)
+  if(snapshot.tenantId!==ctx.tenant || snapshot.videoId!==card.videoId)return
+  const films=card.performance.filter(p=>p.windowKind==='daily' && p.attributionLevel==='exact_video')
+  const selected=normalizeSelection(snapshot)
+  const matched=films.filter(p=>selected.snapshotIds.includes(p.snapshotId)).map(x=>x.snapshotId)
+  const organic=organicReports(ctx,card.videoId)
+  card.sync.coverage={
+    reports:films.length,included:matched.length,sales:sales.length,
+    includedSales:sales.filter(r=>selected.salesSummaryIds.includes(r.summaryId)).length,
+    ...matched.length===1 && {snapshotId:matched[0]},
+    ...matched.length>1 && {snapshotIds:matched},
+    ...organic.length>0 && {organic:organic.length,includedOrganic:organic.filter(r=>selected.organicReportIds.includes(r.reportId)).length}
+  }
 }
 
 export function detail(ctx,{videoId}) {
@@ -173,8 +268,12 @@ export function detail(ctx,{videoId}) {
   const can = action=>grant.allowedActions.includes(action)
   data.manuscripts = db.prepare(`SELECT revision_no revisionNo,review_status reviewStatus,author_person_id authorPersonId,
     created_at createdAt FROM manuscript_revisions WHERE ${scope} ORDER BY revision_no DESC`).all(...key)
+  if (ctx.enhanced) data.manuscripts=data.manuscripts.map(m=>revisionView(ctx,videoId,m))
   data.remakes = db.prepare(`SELECT remake_id remakeId,changed_variable changedVariable,hypothesis,status,child_video_id childVideoId
     FROM remake_requests WHERE tenant_id=? AND parent_video_id=? ORDER BY created_at DESC`).all(...key)
+  if(ctx.enhanced)for (const r of data.remakes) {
+    if(r.childVideoId && !card.production.relations.some(x=>x.kind==='child'&&x.videoId===r.childVideoId)) r.childVideoId=null
+  }
   data.briefs = db.prepare(`SELECT export_id exportId,source_manuscript_rev sourceManuscriptRev,source_version sourceVersion,
     content_sha256 contentSha256,status,approved_at approvedAt,exported_at exportedAt
     FROM external_brief_exports WHERE ${scope} ORDER BY created_at DESC`).all(...key)
@@ -188,17 +287,35 @@ export function detail(ctx,{videoId}) {
     }
     b.stale = b.status==='invalidated' || b.sourceVersion!==card.version || b.sourceManuscriptRev!==data.manuscripts[0]?.revisionNo
   }
-  data.publishAccounts = can('publish.create') && data.latestCut?.status==='approved' ? accounts(ctx)
+  const proposed=ctx.enhanced && data.latestCut?.status==='ready_for_review' &&
+    data.latestCut.rawBindingStatus==='current' && can('review.note')
+  const available=can('publish.create') && (data.latestCut?.status==='approved'||proposed) ? accounts(ctx)
     .filter(a=>a.projectId===card.projectId && a.businessLine===card.businessLine &&
       !data.publishTasks.some(t=>t.accountId===a.accountId) &&
       objectPolicy(db,actor,{...a,scope:'newTask',videoId}).allowedActions.includes('publish.create')) : []
+  data.publishAccounts=data.latestCut?.status==='approved'?available:[]
+  if (proposed) data.reviewAccounts=available
   if (data.canViewFunds) {
     data.performance = performance(ctx,{videoId}).snapshots
-    data.sales = db.prepare(`SELECT platform,account_id accountId,business_date businessDate,platform_adds platformAdds,
+    const sales = db.prepare(`SELECT summary_id summaryId,platform,account_id accountId,business_date businessDate,platform_adds platformAdds,
       net_new_leads netNewLeads,valid_consults validConsults,closed_deals closedDeals FROM sales_quality_summaries
       JOIN short_links USING(tenant_id,video_id,short_link_id) WHERE ${scope} ORDER BY business_date DESC`).all(...key)
       .filter(({accountId,platform})=>objectPolicy(db,actor,{videoId,accountId,
         ...accountId!==card.accountId && {platform}}).canViewFunds)
+    if(ctx.enhanced) archiveCoverage(ctx,data,sales)
+    data.sales=sales.map(({summaryId,...summary})=>summary)
   }
   return data
+}
+
+export function workbenchList(ctx,params) {
+  const result=list({...ctx,enhanced:true},params)
+  attachLabels(ctx,result.videos)
+  return result
+}
+
+export function workbenchDetail(ctx,params) {
+  const result=detail({...ctx,enhanced:true},params)
+  attachLabels(ctx,[result])
+  return result
 }

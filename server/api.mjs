@@ -1,3 +1,5 @@
+import { selfLabel } from './services/person-labels.mjs'
+import { approvedDispatch } from './services/dossier-dispatch.mjs'
 import { productionChecks,recoveryHeld } from './readiness.mjs'
 import { webAsset,serveAsset } from './web-assets.mjs'
 import { createServer } from 'node:http'
@@ -50,7 +52,7 @@ function accessQuery(url, actor) {
   return query
 }
 
-function enqueue(db, req, videoId, raw) {
+function enqueue(db, req, videoId, raw, enabled) {
   const key = req.headers['idempotency-key']
   let payload
   try { payload = JSON.parse(raw) } catch { deny(400, 'INVALID_BODY') }
@@ -58,25 +60,30 @@ function enqueue(db, req, videoId, raw) {
     deny(400, 'INVALID_SYNC')
   return transaction(db, () => {
     const actor = localSession(req, db)
-    const { video } = scope(db, actor, videoId, 'dossier.sync')
+    const { video,access } = scope(db, actor, videoId, 'dossier.sync')
     const digest = sha256(raw)
     const prior = db.prepare(`SELECT * FROM outbox_jobs WHERE tenant_id=? AND person_id=? AND idempotency_key=?`)
       .get(actor.tenantId, actor.personId, key)
     if (prior) {
       if (prior.video_id !== videoId || prior.payload_sha256 !== digest || prior.employment_epoch !== actor.employmentEpoch
+        || prior.grant_version !== actor.grantVersion
         || prior.authz_version !== actor.authzVersion) deny(409, 'IDEMPOTENCY_CONFLICT')
       return { jobId: prior.job_id, status: prior.status }
     }
     if (video.version !== payload.version) deny(409, 'VERSION_CONFLICT')
     const jobId = randomUUID()
     const now = Date.now()
+    // Preserve the original outbox-only receipt when there is no dispatcher.
+    // Such a row has no dispatch link and can never purchase an analysis.
+    if (enabled && !access.allowedActions.includes('funds.write')) deny(403,'FORBIDDEN')
+    const status = enabled ? approvedDispatch(db,actor,video,jobId,now) : 'pending'
     db.prepare(`INSERT INTO outbox_jobs(tenant_id,person_id,employment_epoch,grant_version,authz_version,
-      job_id,video_id,video_version,action,idempotency_key,payload_sha256,created_at)
-      VALUES(?,?,?,?,?,?,?,?,'dossier.sync',?,?,?)`)
+      job_id,video_id,video_version,action,idempotency_key,payload_sha256,status,created_at)
+      VALUES(?,?,?,?,?,?,?,?,'dossier.sync',?,?,?,?)`)
       .run(actor.tenantId, actor.personId, actor.employmentEpoch, actor.grantVersion, actor.authzVersion,
-        jobId, videoId, video.version, key, digest, now)
-    audit(db, actor, 'dossier.sync', jobId, 'pending', now)
-    return { jobId, status: 'pending' }
+        jobId, videoId, video.version, key, digest, status, now)
+    audit(db, actor, 'dossier.sync', jobId, status, now)
+    return { jobId, status }
   })
 }
 
@@ -92,6 +99,10 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   }
   function requireWritable() {
     if (recoveryHeld(config)) deny(503,'RECOVERY_HOLD')
+  }
+  function dossierEnabled() {
+    try { return !recoveryHeld(config) && dependencies.dossierAvailable?.() === true }
+    catch { return false }
   }
   const playback = createPlaybackAccess()
   const authorityClient = dependencies.authorityClient ?? config.authorityClient ?? createAuthorityClient(config, 'media-api')
@@ -153,6 +164,8 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       if (route) {
         const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin,authorityClient,
           ruleReader:capabilities.feishu ? dependencies.ruleReader : undefined,
+          archiveEnabled:dossierEnabled(),archiveRoot:dependencies.archiveRoot??config.workRoot,
+          previewOffline:!config.production && dependencies.offline===true,
           offline:!config.production && (dependencies.offline===true || dependencies.videoPrefix==='TEST-'),
           videoPrefix:dependencies.videoPrefix==='TEST-' ? 'TEST-' : '',
           ownsKeys:config.credentialsEnabled===true,
@@ -175,7 +188,9 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       if (method === 'GET' && path === '/media/api/v1/me') {
         const grants = navigationPolicy(db, actor)
         if (!grants.domainRoles.length) deny(403, 'FORBIDDEN')
-        return send(200, { ...actor, ...grants })
+        const manager = grants.canViewFunds && grants.domainRoles.some(role=>role==='boss' || role==='ops')
+        return send(200, { ...actor, ...grants, ...selfLabel(db,actor),
+          ...manager && { dossierSyncEnabled:dossierEnabled() } })
       }
       if (method === 'GET' && ['summary','access'].includes(match?.[2])) {
         const inspect = match[2] === 'access'
@@ -185,7 +200,7 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         return send(200, { videoId: video.video_id, version: video.version, totalPlays: video.total_plays })
       }
       if (write) requireWritable()
-      if (write) return send(202, enqueue(db, req, match[1], raw))
+      if (write) return send(202, enqueue(db, req, match[1], raw, dossierEnabled()))
       send(404, { error: 'not_found' })
     } catch (error) {
       if (res.headersSent) return res.destroy()

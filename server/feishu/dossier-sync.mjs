@@ -1,5 +1,5 @@
 import { guardedWrites } from './feishu-client.mjs'
-import { FULL, validateTarget, assertWritable } from './kb-targets.mjs'
+import { FULL, validateTarget, assertWritable, assertPayloadWritable } from './kb-targets.mjs'
 import { displayTitle, policyOf } from './projection.mjs'
 import { randomUUID } from 'node:crypto'
 import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
@@ -384,6 +384,9 @@ async function runSync({ db,client,rasterizer = rasterizeSvgToPng,dossier,target
   }
   checkVersion()
   const plan = buildDossierV2Plan(dossier,{ projectionPolicy: policy,approvedOrigins })
+  // Check the complete rendered payload before reserving a title or creating
+  // the remote page. The transport still checks each write independently.
+  assertPayloadWritable(db,plan.descendants)
   const ledger = createLedger(db,scope,plan.hash)
   const authorize = async (initial = false) => {
     const binding = ledger.binding()

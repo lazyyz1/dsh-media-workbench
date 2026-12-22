@@ -1,4 +1,5 @@
 import { validateAiDossierOutput } from '../../shared/contracts/dossier-v2.mjs'
+import { buildFourDimEvidencePack,validateCampaignReviewOutput } from '../../shared/contracts/review-evidence-v1.mjs'
 import { cleanText } from '../feishu/projection.mjs'
 import { prepareImport } from '../services/ad-input.mjs'
 import { importCandidates } from '../services/performance.mjs'
@@ -9,11 +10,13 @@ import { model } from './deepseek-client.mjs'
 
 const story = 'video_story_analysis'
 const policy = 'policy_risk_review'
+const campaign = 'campaign_review_v1'
 const ad = 'ad_snapshot_extract'
 const units = { totalPlays:'次',paidPlays:'次',organicPlays:'次',clickUsers:'人',clickTimes:'次',
   platformAddUsers:'人',platformAddTimes:'次',cashSpendFen:'分',wechatBeansFen:'分',wechatBeansQty:'豆' }
 const instructions = {
   [story]:'分析叙事。仅返回 {schema:"xsj.video-analysis.v2",verdict:{text,evidence_id},hypotheses:[{text,evidence_id}],recommendations:[{role,action,evidence_id}]}。按开场、需求、方案、验证、引导顺序分析五幕说服作用，缺证据不推断。只给假设和可执行建议，禁写资金与已核实事实。角色限 boss/ops/editor/shooter/media_buyer。每条引用随附的帧或文字稿 ID。',
+  [campaign]:'你正在对一条短视频做四维联合经营复盘（画面与口播内容、视频自然与付费表现、逐计划投流消耗与匿名销售质量、投手换方案重投留痕）。严格只基于随附证据 JSON 与关键帧输出，缺证据标注未知、严禁编造数据或下达自动启停广告/自动改账指令。仅返回 JSON：{schema:"xsj.campaign-review.v1",verdict:{text,evidence_id},diagnosis:[{dimension:"content"|"video"|"ads"|"relaunch"|"sales",finding,evidence_id}],relaunchAssessment:{summary,comparabilityCaveats:[string],nextExperiment,evidence_id}|null,recommendations:[{role:"boss"|"ops"|"editor"|"shooter"|"media_buyer",action,verifyMetric,evidence_id}]}。每条必须引用随附证据 ID。',
   [ad]:'提取单素材截图。只返回 {platform,planId,requiresConfirmation:true,fields:{字段:{value,unit,region:[x,y,w,h]}}}。区域为千分比整数坐标。各字段均须出现，不可见写 null。金额 value 转为整数分，unit 保留可见元或分。字段与单位 '+JSON.stringify(units),
   [policy]:'只返回 {risks:[{ruleId,matchedText,evidenceLocation,severity,suggestion}],advice:[{ruleId,suggestion}]}。风险对应 banned 规则，原文必须逐字引用，位置为 transcript 或 manuscript，等级 high/medium/low。advice 仅用 pacing 规则作人工复核建议。禁止给出审批结论或广告操作。',
 }
@@ -125,28 +128,60 @@ export function stageCandidate(db,actor,input,output) {
   return { ...result.snapshots[0],regions,requiresConfirmation:true }
 }
 
-export async function prepareTask({ db,storage,input,task,checkpoint,signal }) {
+export function campaignPack(db,input,projection) {
+  const t = transcriptFor(db,input)
+  const manuscript = approvedManuscript(db,input)?.content_markdown ?? null
+  const verified = db.prepare(`SELECT status FROM media_audit_events WHERE tenant_id=? AND action='media.verified'
+    AND json_valid(status) AND json_extract(status,'$.result.sourceAssetId')=?`).get(input.tenantId,input.sourceAssetId)
+  const times = verified && JSON.parse(verified.status).result?.frames
+  const frames = input.frames.map(id => {
+    const row = asset(db,input,id,'keyframe')
+    return { id:row.asset_id,timeSec:times?.find(f => f.id===id)?.timeSec ?? null }
+  })
+  return buildFourDimEvidencePack({
+    videoId:input.videoId,
+    cutVersionId:input.cutVersionId,
+    frames,
+    transcript:t,
+    manuscript,
+    plans:projection?.plans ?? [],
+    natural:projection?.natural ?? [],
+    salesRows:projection?.salesRows ?? [],
+    relaunchNotes:projection?.relaunchNotes ?? [],
+    metrics:projection?.metrics ?? {},
+    sales:projection?.sales ?? {},
+  })
+}
+
+export async function prepareTask({ db,storage,input,task,checkpoint,signal,projection }) {
   const images = []
   let data
   if (task===policy) data = policyData(db,input)
   else if (task===story) {
     const t = transcriptFor(db,input)
-    data = { transcript:safeInput(t.content_text),evidence_id:t.transcript_id,asrSkipped:t.source==='editor_upload' }
+    data = { transcript:safeInput(t.content_text),evidence_id:t.transcript_id,asrSkipped:t.source==='editor_upload',
+      frameEvidence:input.frames.map((evidence_id,i)=>({frame:i+1,evidence_id})) }
+  } else if (task===campaign) {
+    data = campaignPack(db,input,projection).data
   } else {
     check(task===ad)
     data = { evidence_id:input.ad.assetId }
   }
-  for (const id of task===ad ? [input.ad.assetId] : task===story ? input.frames : []) {
+  for (const id of task===ad ? [input.ad.assetId] : (task===story || task===campaign) ? input.frames : []) {
     await checkpoint()
     images.push(await readImage(storage,asset(db,input,id,task===ad?'ad_screenshot':'keyframe'),signal))
   }
   return { instruction:instructions[task],data,images,signal }
 }
 
-export function validateTask(db,input,task,result) {
+export function validateTask(db,input,task,result,projection) {
   check(result.model===model,'MODEL_MISMATCH')
   if (task===story) return validateStory(db,input,result.output)
   if (task===policy) return validatePolicy(policyData(db,input),result.output)
+  if (task===campaign) {
+    const { evidenceIds } = campaignPack(db,input,projection)
+    return { campaignReview:validateCampaignReviewOutput(result.output,evidenceIds),evidenceIds }
+  }
   check(task===ad)
   return candidate(db,input,result.output)
 }

@@ -1,3 +1,6 @@
+// A password input may remove line breaks. Recognize only an entire known
+// share footer after a complete code, never truncate an arbitrary suffix.
+const baiduFooter = /([a-z0-9]{4})\s*--来自百度网盘(?:客户端|(?:超级会员[vV][1-9]\d?)?的分享)\s*$/iu
 const codeKey = /^(?:pwd|pass(?:word|code)?|code|access_code|提取码|取件码|访问码|密码)$/i
 const label = /(?:提取码|取件码|访问码|密码|口令|\b(?:pwd|password|passcode|access_code|code)\b)\s*[:：=]?\s*([a-z0-9_-]+)/gi
 const cloudHosts = new Set([
@@ -32,8 +35,7 @@ export function parseCloudLink(text) {
     url.hash = ''
   } else {
     const surrounding = text.replace(raw, ' ')
-    const prose = url.hostname==='pan.baidu.com' ? surrounding.replace(
-      /((?:提取码|取件码|访问码|密码|口令)\s*[:：=]?\s*[a-z0-9]{4})--来自百度网盘超级会员v5的分享\s*$/i,'$1') : surrounding
+    const prose = url.hostname==='pan.baidu.com' ? surrounding.replace(baiduFooter,'$1') : surrounding
     for (const match of prose.matchAll(label)) codes.add(match[1])
     for (const [key, value] of [...url.searchParams]) {
       if (codeKey.test(key)) {
@@ -117,7 +119,7 @@ export function parseHandoffLink(text,{offline=false}={}) {
     const tag = handoffLabel.exec(suffix)
     requireValid(tag?.index===0)
     suffix = suffix.slice(tag[0].length).replace(/^\s*[:：=]?\s*/,'')
-    if (baidu) suffix = suffix.replace(/\s*--来自百度网盘超级会员v5的分享$/u,'')
+    if (baidu) suffix = suffix.replace(baiduFooter,'$1')
     add(suffix.replace(/[，。；）】》”]$/u,'').trim())
   }
   const cleanUrl = 'https://'+host+path+(wap ? '?surl='+surl : '')

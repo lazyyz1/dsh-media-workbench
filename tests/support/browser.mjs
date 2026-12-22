@@ -37,6 +37,7 @@ export async function browser(t) {
   const pending = new Map(),errors=[]
   socket.onmessage = event=>{
     const msg = JSON.parse(event.data)
+    if (msg.method==='Log.entryAdded' && msg.params.entry.source==='security') errors.push(msg.params.entry.text)
     if (msg.method==='Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.text)
     pending.get(msg.id)?.(msg)
     pending.delete(msg.id)
@@ -51,6 +52,7 @@ export async function browser(t) {
     socket.send(JSON.stringify({method,params,id}))
   })
   await call('Runtime.enable')
+  await call('Log.enable')
   const evaluate = async expression=>{
     const result = await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true})
     if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
@@ -64,4 +66,16 @@ export async function browser(t) {
     throw Error('Missing UI state: '+expression+' '+await evaluate('document.querySelector("#notice")?.textContent'))
   }
   return {call,evaluate,until,errors}
+}
+
+// Only interact with one rendered, enabled control in the active surface.
+export function clickVisible({evaluate,until}) {
+  return async (selector,text)=>{
+    const matches=`[...document.querySelectorAll(${JSON.stringify(selector)})].filter(b=>
+      !b.disabled && b.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
+      (!document.querySelector('dialog[open]') || b.closest('dialog[open]')) &&
+      ${text===undefined ? 'true' : 'b.textContent==='+JSON.stringify(text)})`
+    await until(matches+'.length===1 && !document.querySelector("main[aria-busy]")')
+    await evaluate(`(()=>{const b=${matches}[0]; b.scrollIntoView({block:'center'}); b.focus(); b.click()})()`)
+  }
 }

@@ -74,6 +74,17 @@ export function reusableApproval(db,actor,videoId,videoVersion,workerId) {
   return original
 }
 
+export function reusableCampaignApproval(db,actor,videoId,videoVersion,workerId,scopeHash) {
+  const row = db.prepare(`SELECT * FROM worker_jobs WHERE tenant_id=? AND worker_job_id=? AND video_id=?
+    AND video_version=? AND person_id=? AND employment_epoch=? AND grant_version=? AND authz_version=?
+    AND action='dossier.sync' AND status='succeeded' AND revoked_at IS NULL`)
+    .get(actor.tenantId,workerId,videoId,videoVersion,actor.personId,actor.employmentEpoch,actor.grantVersion,actor.authzVersion)
+  conflict(row && sha256(row.input_snapshot_json)===row.input_sha256,'STALE_ANALYSIS')
+  const original = JSON.parse(row.input_snapshot_json)
+  conflict(!original.reuseCampaignWorkerJobId && original.jobs.campaign_review_v1 && original.scopeHash && original.scopeHash===scopeHash,'STALE_ANALYSIS')
+  return original
+}
+
 export function paidScope(db,j,task,workerId=null,{ pulling=false }={}) {
   assertLiveJob(db,j)
   const row = db.prepare(`SELECT w.* FROM worker_jobs w WHERE tenant_id=? AND video_id=? AND person_id=?
@@ -84,11 +95,17 @@ export function paidScope(db,j,task,workerId=null,{ pulling=false }={}) {
   conflict(row && sha256(row.input_snapshot_json)===row.input_sha256,'APPROVAL_MISMATCH')
   const input = JSON.parse(row.input_snapshot_json)
   let approved = input
-  if (input.reuseWorkerJobId) {
+  if (input.reuseWorkerJobId && ['video_story_analysis','policy_risk_review'].includes(task)) {
     approved = reusableApproval(db,{ tenantId:j.tenant_id,personId:j.person_id,employmentEpoch:j.employment_epoch,
       grantVersion:j.grant_version,authzVersion:j.authz_version },j.video_id,j.video_version,input.reuseWorkerJobId)
-    conflict(j.status==='SETTLED' && approved.jobs[task]===j.ai_job_id && ['video_story_analysis','policy_risk_review'].includes(task)
+    conflict(j.status==='SETTLED' && approved.jobs[task]===j.ai_job_id
       && ['cutVersionId','cutVersion','sourceAssetId','frames','transcriptId','manuscriptHash','bannedId','pacingId']
+        .every(k => JSON.stringify(input[k])===JSON.stringify(approved[k])),'STALE_ANALYSIS')
+  } else if (input.reuseCampaignWorkerJobId && task==='campaign_review_v1') {
+    approved = reusableCampaignApproval(db,{ tenantId:j.tenant_id,personId:j.person_id,employmentEpoch:j.employment_epoch,
+      grantVersion:j.grant_version,authzVersion:j.authz_version },j.video_id,j.video_version,input.reuseCampaignWorkerJobId,input.scopeHash)
+    conflict(j.status==='SETTLED' && approved.jobs.campaign_review_v1===j.ai_job_id
+      && ['cutVersionId','cutVersion','sourceAssetId','frames','transcriptId','manuscriptHash','bannedId','pacingId','scopeHash']
         .every(k => JSON.stringify(input[k])===JSON.stringify(approved[k])),'STALE_ANALYSIS')
   }
   const { cut } = currentCut(db,input)

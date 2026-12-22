@@ -1,11 +1,12 @@
 import { checkAuthority } from '../auth/authorization.mjs'
-import { allowed,clean,permit,principal } from './workflow.mjs'
+import { allowed,bump,check,clean,conflict,ids,permit,principal,receipt,shape,version,video } from './workflow.mjs'
 import { reviewableUpload } from './editing.mjs'
+import { requireRole } from './videos.mjs'
 
 const reviewRoles = ['acting_reviewer','ops','boss']
 const crew = {shooters:['shooter'],editors:['editor'],reviewers:reviewRoles}
 
-function label(personId,displayName) {
+export function label(personId,displayName) {
   if (displayName && /^[\p{L}\p{M}\d ·_-]{1,48}$/u.test(displayName)) {
     try { return {personId,displayName:clean(displayName,48)} } catch { /* unsafe label: ID only */ }
   }
@@ -55,12 +56,41 @@ export function delegateOptions(ctx,p) {
   return {...p,...options(ctx,scope,{delegates:['acting_reviewer']},p.cutVersionId)}
 }
 
+// Once footage or a cut exists the handoff history pins both participants.
+// Reassign only a still unsubmitted card, with the same project checks used
+// on creation. The SQLite write lock also covers the overlap check.
+export function reassign(ctx,{videoId},body) {
+  shape(body,['version','assignedShooterId','assignedEditorId'],['assignedReviewerId'])
+  const {assignedShooterId:shooter,assignedEditorId:editor,assignedReviewerId:reviewer=null}=body
+  ids(shooter,editor)
+  check(shooter!==editor)
+  const card=video(ctx,videoId,'crew.write')
+  version(body.version,card.version)
+  const scope={scope:'project',projectId:card.project_id,businessLine:card.business_line,accountId:card.account_id}
+  permit(ctx,scope,'video.create')
+  requireRole(ctx,scope,shooter,'shooter')
+  requireRole(ctx,scope,editor,'editor')
+  if(reviewer!==null)requireRole(ctx,scope,reviewer,...reviewRoles)
+  if (card.edit_window_start_min!=null && editor!==card.assigned_editor_id) {
+    conflict(!ctx.db.prepare(`SELECT 1 FROM video_cards WHERE tenant_id=? AND video_id<>? AND assigned_editor_id=?
+      AND archive_status='active' AND scheduled_date=? AND edit_window_start_min<? AND edit_window_end_min>?`)
+      .get(ctx.tenant,videoId,editor,card.scheduled_date,card.edit_window_end_min,card.edit_window_start_min),'EDITOR_CONFLICT')
+  }
+  conflict(ctx.db.prepare(`UPDATE video_cards SET assigned_shooter_id=?,assigned_editor_id=?,assigned_reviewer_id=?,
+    updated_at=? WHERE tenant_id=? AND video_id=? AND archive_status='active'
+      AND NOT EXISTS(SELECT 1 FROM shoot_handoffs WHERE tenant_id=? AND video_id=?)
+      AND NOT EXISTS(SELECT 1 FROM cut_versions WHERE tenant_id=? AND video_id=?)`)
+    .run(shooter,editor,reviewer,ctx.now,ctx.tenant,videoId,ctx.tenant,videoId,ctx.tenant,videoId).changes===1)
+  return receipt(videoId,{videoId,assignedShooterId:shooter,assignedEditorId:editor,assignedReviewerId:reviewer,
+    version:bump(ctx,videoId)})
+}
+
 // Only the selected subjects are checked online, before the write lock.
 // The service then compares these exact epochs and versions and re-runs objectPolicy.
 export async function checkSelections(ctx,{action,params},b) {
   let ids
-  if (action==='video.create' || action==='remake.spawn') {
-    let scope = b
+  if (action==='video.create' || action==='remake.spawn' || action==='crew.write') {
+    let scope = action==='crew.write' ? permit(ctx,params,action) : b
     if (action==='remake.spawn') {
       const row = ctx.db.prepare('SELECT parent_video_id FROM remake_requests WHERE tenant_id=? AND remake_id=?')
         .get(ctx.tenant,params.remakeId)

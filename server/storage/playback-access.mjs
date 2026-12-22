@@ -7,7 +7,7 @@ import { transaction } from '../db/connection.mjs'
 import { allowed, check, conflict, found, permit, shape } from '../services/workflow.mjs'
 import { assertStorageAdapter, byteRange, ensure, MiB, objectVersion } from './storage-contract.mjs'
 
-function resolveProxy(ctx,{ videoId,cutVersionId }) {
+export function resolveProxy(ctx,{ videoId,cutVersionId }) {
   const { db,tenant,actor,storage } = ctx
   const { domainRoles } = permit(ctx,{ videoId },'video.read')
   const video = found(db.prepare('SELECT * FROM videos WHERE tenant_id=? AND video_id=?').get(tenant,videoId))

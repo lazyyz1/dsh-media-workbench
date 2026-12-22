@@ -4,7 +4,8 @@ import { transaction } from '../server/db/connection.mjs'
 import { audit } from '../server/auth/session-service.mjs'
 import { createAuthorityClient, checkAuthority } from '../server/auth/authorization.mjs'
 import { objectPolicy } from '../server/auth/object-policy.mjs'
-import { scheduleReservation } from './scheduler.mjs'
+import { activeDispatch,publishDispatchState } from '../server/services/dossier-dispatch.mjs'
+import { assessSchedule } from './scheduler.mjs'
 
 const actorOf = job => ({ tenantId:job.tenant_id,personId:job.person_id,employmentEpoch:job.employment_epoch,
   grantVersion:job.grant_version,authzVersion:job.authz_version })
@@ -17,6 +18,7 @@ function fenced(ok) {
   if (!ok) throw new Error('LEASE_LOST')
 }
 function event(db,job,status,now) {
+  if (job.action==='dossier.sync') publishDispatchState(db,job,status)
   if (status==='dead_letter' && job.action==='dossier.sync' && sha256(job.input_snapshot_json)===job.input_sha256) {
     const rows = db.prepare(`UPDATE ai_jobs SET status='RECONCILIATION_REQUIRED',updated_at=?,version=version+1
       WHERE tenant_id=? AND person_id=? AND video_id=? AND video_version=?
@@ -80,11 +82,24 @@ export function claimNextJob(db,options={}) {
         event(db,job,'dead_letter',now)
         continue
       }
+      // The linked executor requires both a prior paid approval and a distinct
+      // sync request. Standalone screenshot approvals do not write a dossier.
+      if (options.requireDispatch && job.action==='dossier.sync' &&
+        input.jobs?.video_story_analysis && !activeDispatch(db,job)) continue
       const workRoot = handlers?.[job.action]?.workRoot ?? options.workRoot
-      const reserved = scheduleReservation(db,job.action,input,now,{ ...options,workRoot })
-      if (reserved===null) continue
+      const decision = assessSchedule(db,job.action,input,now,{ ...options,workRoot })
+      if (!decision.ok) {
+        const waitCode = 'WAIT_' + decision.reason
+        if (job.last_error_code !== waitCode) {
+          db.prepare(`UPDATE worker_jobs SET last_error_code=?,updated_at=? WHERE tenant_id=? AND worker_job_id=? AND status IN ('pending','retry')`)
+            .run(waitCode,now,job.tenant_id,job.worker_job_id)
+        }
+        continue
+      }
+      const reserved = decision.reservedBytes
       const lease = db.prepare(`UPDATE worker_jobs SET status='running',lease_generation=lease_generation+1,
         attempt_count=attempt_count+1,lease_owner=?,lease_expires_at=?,disk_reserved_bytes=?,updated_at=?,
+        last_error_code=CASE WHEN last_error_code LIKE 'WAIT_%' THEN NULL ELSE last_error_code END,
         next_attempt_at=NULL WHERE tenant_id=? AND worker_job_id=? AND status IN ('pending','retry')
         RETURNING *`).get(owner,now+leaseMs,reserved,now,job.tenant_id,job.worker_job_id)
       fenced(lease)

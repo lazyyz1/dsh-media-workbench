@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { checkSchema,LATEST_SCHEMA_VERSION } from '../server/db/migrate.mjs'
 import { checkKey,objectVersion } from '../server/storage/storage-contract.mjs'
 import { validateAiDossierOutput } from '../shared/contracts/dossier-v2.mjs'
+import { validateCampaignReviewOutput } from '../shared/contracts/review-evidence-v1.mjs'
 import { safeInput } from '../server/ai/tasks.mjs'
 import { protectionIntact } from '../server/readiness.mjs'
 import { sha256 } from '../shared/contracts/office-identity-v1.mjs'
@@ -19,8 +20,8 @@ export const readJson = path => JSON.parse(readFileSync(path,'utf8'))
 export const json = value => JSON.stringify(value,null,2)+'\n'
 
 export function inspectDatabase(db) {
-  // checkSchema also verifies all DDL and the contiguous 001..004 migration history.
-  ensure(checkSchema(db) && LATEST_SCHEMA_VERSION===4 && protectionIntact(db),'DATABASE_MISMATCH')
+  // checkSchema also verifies all DDL and the contiguous 001..LATEST migration history.
+  ensure(checkSchema(db) && LATEST_SCHEMA_VERSION>=5 && protectionIntact(db),'DATABASE_MISMATCH')
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
   const counts = {}
   for (const {name} of tables) {
@@ -67,7 +68,7 @@ export function verifyResults(db,workRoot,destination) {
       ensure(record.candidate && approved,'MISSING_AD_EVIDENCE')
       continue
     }
-    ensure(['video_story_analysis','policy_risk_review'].includes(record.task),'INVALID_RESULT_TASK')
+    ensure(['video_story_analysis','policy_risk_review','campaign_review_v1'].includes(record.task),'INVALID_RESULT_TASK')
     const name = sha256(JSON.stringify([job.tenant_id,job.ai_job_id]))+'.result'
     const path = safePath(join(workRoot,name))
     const info = lstatSync(path)
@@ -78,6 +79,7 @@ export function verifyResults(db,workRoot,destination) {
     ensure(result.model===job.model_version && result.model===record.model &&
       result.output && typeof result.output==='object' && Object.keys(result).length===2,'INVALID_RESULT')
     if (record.task==='video_story_analysis') validateAiDossierOutput(result.output,record.evidenceIds)
+    else if (record.task==='campaign_review_v1') validateCampaignReviewOutput(result.output,record.evidenceIds)
     else {
       // Historic policy snapshots may have expired. Verify the stored shape and
       // text without evaluating against today's rules.

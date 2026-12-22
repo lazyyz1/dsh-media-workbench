@@ -1,3 +1,6 @@
+import { today } from './core/calendar.mjs'
+import { formatPerson } from './core/people.mjs'
+import { scope } from './core/lifecycle.mjs'
 export function el(tag,attrs={},...children) {
   const node = document.createElement(tag)
   for (const [key,value] of Object.entries(attrs)) {
@@ -31,7 +34,7 @@ export const stages = {fine_cut:'精剪',rough_cut:'初剪'}
 const names = {submitted:'待接收',accepted:'已接收',ready_for_review:'待审片',approved:'已终审',uploaded:'已预留',
   superseded:'历史版',revoked_frozen:'已撤权',frozen_revoked:'已冻结',pending:'待发布',published:'已发布',cancelled:'已取消',
   candidate:'待确认',confirmed:'已确认',conflict_halted:'冲突停账',resolved:'已解决',waived:'已豁免',open:'待处理',
-  previewed:'已预览',exported:'已导出',invalidated:'已失效',created:'已派生'}
+  processing:'处理中',changes_requested:'待返修',rejected:'已拒绝',previewed:'已预览',exported:'已导出',invalidated:'已失效',created:'已派生'}
 export function status(value) {
   return badge(names[value] ?? value ?? '待交接',/approved|accepted|published|confirmed|resolved|exported/.test(value) ? 'good' :
     /revoked|halted|invalidated/.test(value) ? 'bad' : /submitted|ready|pending|candidate|open/.test(value) ? 'warn' : '')
@@ -43,7 +46,8 @@ export function form(ctx,action,fields,submit) {
     event.preventDefault()
     const target = event.currentTarget
     const values = Object.fromEntries(new FormData(target))
-    ctx.run(()=>submit(values,target),target)
+    for (const input of target.querySelectorAll('input[type=password]')) input.value=''
+    if (ctx.current()) ctx.run(()=>submit(values,target),target)
   }},fields,el('button',{class:'primary',type:'submit'},action))
 }
 export const command = (ctx,text,path,body={},method='POST',confirmText)=>button(text,event=>{
@@ -57,7 +61,7 @@ export function chooser(ctx) {
 function people(node,items,selected) {
   const placeholder = node.required ? '请选择' : '暂不指定'
   node.replaceChildren(el('option',{value:'',disabled:node.required,selected:true},placeholder),
-    ...items.map(({personId,displayName})=>el('option',{value:personId},displayName ? displayName+'（'+personId+'）' : personId)))
+    ...items.map(({personId,displayName})=>el('option',{value:personId,title:personId},displayName || formatPerson(personId))))
   if (items.some(p=>p.personId===selected)) node.value=selected
 }
 
@@ -84,15 +88,15 @@ export function crew(ctx,scopes,scopeControl) {
       people(shooter,list.shooters)
       people(editor,list.editors)
       people(reviewer,list.reviewers)
-      note.textContent='请分别选择拍摄和剪辑。'
+      note.textContent='拍摄和剪辑需要分给不同的人。'
     } catch {
       if (ctx.current() && !signal.aborted) note.textContent='无法读取可选成员，请核对范围和权限后刷新。'
     }
   }
   scopeControl?.addEventListener('change',update)
   update()
-  return [field('topicTitle','作品主题'),field('businessDate','业务日期','date'),
-    label('拍摄',shooter),label('剪辑',editor),label('审片（可选）',reviewer),note,
+  return [field('topicTitle','作品主题'),field('businessDate','建卡日期','date',{value:today()}),
+    label('拍摄',shooter),label('剪辑',editor),label('审片人（可稍后指定）',reviewer),note,
     choice('publishPolicyMode','发布策略',Object.entries(modes))]
 }
 
@@ -117,6 +121,36 @@ export const manuscript = ()=>field('contentMarkdown','稿件正文','textarea',
 export function taskRow(ctx,task) {
   const {taskId,version} = task
   return row(el('strong',{},task.platform+' / '+task.accountId),status(task.status),muted(modes[task.publishPolicyMode]),
-    task.assignedPublisherId && muted('领发人 '+task.assignedPublisherId),
+    task.assignedPublisherId && person(task.assignedPublisherId,task,'领发人 '),
     can(task,'publish.claim') && command(ctx,'领取发布','/publish-tasks/'+taskId+'/claim',{version}))
+}
+
+export const person=(id,record,prefix='')=>el('span',{title:id},prefix+formatPerson(id,record?.personLabels))
+export const reviewer=(v,cut=v.latestCut)=>cut?.designatedReviewerId ?
+  person(cut.designatedReviewerId,cut,'本版审片 · ') : person(v.assignedReviewerId,v,'审 · ')
+export const crewLine=(v,cut)=>row(person(v.assignedShooterId,v,'拍 · '),person(v.assignedEditorId,v,'剪 · '),
+  reviewer(v,cut))
+export function action(id,text,onclick,kind='') {
+  const node=button(text,onclick,kind)
+  node.dataset.action=id
+  return node
+}
+export function tabs(ctx,key,items,connect) {
+  const strip=el('div',{class:'tabs',role:'group','aria-label':'切换工作区'})
+  const panel=el('div',{class:'panel'})
+  let active
+  function show(name) {
+    if (!ctx.current() || panel.dataset.panel===name) return
+    active?.dispose()
+    active=scope(ctx)
+    ctx.state[key]=name
+    for (const node of strip.children) node.setAttribute('aria-pressed',String(node.dataset.action===name))
+    panel.dataset.panel=name
+    panel.replaceChildren(items[name][1](active))
+    panel.scrollTop=0
+  }
+  for (const [name,[text]] of Object.entries(items)) strip.append(action(name,text,()=>show(name)))
+  connect?.(show)
+  show(Object.hasOwn(items,ctx.state[key]) ? ctx.state[key] : Object.keys(items)[0])
+  return el('div',{class:'workspace'},strip,panel)
 }

@@ -20,7 +20,7 @@
 - Cordis 的 index.mjs、cordis.patch.yml 和 plugin/client 仅声明导航。重复 apply 无副作用。运行时为 external-web。公司角色为 member、access_admin、board_reader。只有 member 可换取本工作台会话。业务角色见 manifest.domainRoles。
 - 浏览器经 Caddy 到办公网关 127.0.0.1:3083 的 /media 与 /media/*，再由网关转发给回环 API。公网屏蔽探针及内部路由，去除所有外来身份头。网关另须剥离客户端 Authorization、Cookie、内部断言和 CSRF 证明，验证办公会话后才可构造新请求。
 - createMediaApiServer(config, { db, authorityClient }) 仅构造，start 才监听，close 仅关闭自建连接。内部 HTTP 与业务 HTTP 的凭证不可互换。
-- Worker 独立启动、停止，默认空载。worker/dossier-authorization.mjs 的 createDossierJobGuard 供显式执行器注入，核对任务、任期、岗位、项目、业务线、账号、作品版本、资金字段与目录 ACL，每次写前在线复验。当前 API 只入队，未启用生产消费者。
+- Worker 独立启动、停止，默认空载。worker/dossier-authorization.mjs 的 createDossierJobGuard 供显式执行器注入，核对任务、任期、岗位、项目、业务线、账号、作品版本、资金字段与目录 ACL，每次写前在线复验。默认 CLI 不装配外部写档。显式启用时仅已批准、与本人任期和片号版本匹配的作业可进入写档流程。
 - Linux 模板依赖 dsh-media 服务账户、Node.js 24 与独立环境文件。仅写 /var/lib/dsh-media 与 /var/cache/dsh-media。上线前验证服务用户无法读取销售资产和密钥，禁止将服务密钥传给员工子进程。
 
 ## 配置与探针
@@ -259,21 +259,47 @@ APPROVED → BUDGET_RESERVED → SUBMIT_INTENT_RECORDED
 
 办公入口保持默认关闭。网关在每次请求先查 Core 的有效任职和 member 准入，不走销售宽限或个人实例。API 的 [静态白名单](../server/web-assets.mjs) 只把安全页面路径映射到同一份 HTML，模块与样式逐项列名。页面和资源同样要求短会话及在职成员资格。未分配领域岗位的成员只能加载外壳，业务查询拒绝。网关只在 HTML 中替换唯一的 CSRF 占位符，回传同一证明的响应头。文本响应检查内部令牌，不透传上游 Cookie。页面使用同源 CSP、nosniff 和 no-store。
 
+### 从拍剪到档案
+
+- 新建作品可标记 existingFootage、shootSession。交接复用仅限明确选中的同一场次、同一项目、账号、拍摄与剪辑。旧接收作废前再次确认。生产历史只包含授权片号关系和版本节点。
+- 工位支持同版视频与字幕合并提交。视频校验后才确认送审，角色或版本变化立即停止。初剪可留参考意见并标记本人已看，精剪终审后按账号逐条派发。批注保存时间和万分比坐标，不保存屏幕内容。
+- 单片投流使用已确认且可归属的日记录，待审稿禁止导入及确认。历史补录保留来源。销售按追踪码接收汇总，独立自然流按账号和日期确认。单片接口 insights 需实时核权。导入表格不执行公式，截图只在本地供录入时查看，记录指纹。授权云端证据继续走受控资产。
+- GET archive-options 读取项目当月预算、可用数据和本人授权进度。POST archive-approvals 显式选择 snapshotIds、salesSummaryIds、organicReportIds，每类最多 100 条。审批与执行分开，archive-cancel 只撤销本人尚未派发且从未执行的审批。规则、源版本、任职与证据按当前记录复验。既有模型分析可复用时禁止在此入口重复购买，费用待核时不得发起新审批。
+- 作品与档案保持一一对应。03 展示所选计划的累计播放，跨日、跨计划不去重。05 保留逐项来源和记录，06 按平台、账号、计划、日期、账务范围分别回读。重复账务键拒绝整次提交。多份匿名汇总不合并为去重人数，同账号日多个计划不分摊净客资。自然流不叠加到计划播放。同步进度与覆盖范围分别展示，新增报表不自动改变旧审批。
+- GET creative 在播放器权限和当前精剪通过后才返回同版的字幕片段、时长和技术测量值。只有成功归档且结算摘要与本机私有结果一致时才展示建议。解析结果文件时 API 的 archiveRoot 应指向可信的工作目录，未配置则只显示同版可核对的证据。模型和飞书依赖仅由可信部署装配，演示替身不进入发布包。
+- 转码在原有解码过程中测量平均帧率、综合响度、真峰值、场景变化及静音时长。设备需要安装包含 ebur128、scdet、silencedetect 和 metadata 的 FFmpeg。静音素材的响度与真峰值保留未知，老素材不补造指标。
+
+### 分岗工作台与路由计数
+
+按 HTTP 方法和路径模板组合计数，GET 和 HEAD 分开计。媒体 API 的 77 条浏览器业务路由中，[工作流表](../server/routes/workflows.mjs) 注册 73 条（GET 23、POST 44、PATCH 3、PUT 1、DELETE 1、HEAD 1），[API 主入口](../server/api.mjs) 单独处理 GET me、GET summary、GET access、POST dossier/sync 共 4 条。另有 3 条内部服务 POST 和 2 条回环 GET 探针，合计 82 条。页面外壳与 53 项精确白名单资产另计。
+
 | 浏览器入口 | 操作与查询 |
 |---|---|
-| `/media` | 排期与领号。按 IP 筛选、逐人指派、排期、提交稿件、交接、按版本接收、发布策略和领发。每项批量交接单独显示结果。 |
+| `/media` | 岗位首页、制作管理、周排期和作品库。按篇送审，明确退稿、批准派拍、临时现场拍摄、补链、交接与发布分工，单片档案及非财务写稿操作逐项核权。 |
 | `/media/studio` | 预留成片、上传与续传、校验后显式绑定、文字稿、审片、临时代审、终审与撤权、发布回执及追加更正。 |
-| `/media/ads` | 有资金权时读取获授账号的候选、停账与确认记录，分别展示金额、豆数及平台和销售口径。提供同步排队、单变量二创及写稿参考预览、批准和下载。 |
+| `/media/ads` | 有资金权时读取获授账号的候选、停账与确认记录，分别展示金额、豆数及平台和销售口径。提供日报核对、视频表现、单片复盘、二创和经授权的同步进度。 |
 | `/media/rules` | 展示 05 三个业务目录的逻辑映射及 08、09 健康状态。仅按单项授权显示只读刷新。 |
 
-[浏览器入口](../web/app.mjs) 每次加载先取 `/me` 的 navigation 和 canViewFunds。直达无权页面也会先拦截。每项操作使用对象当前 allowedActions，服务端独立重新鉴权。输入与选择只存在当前界面，刷新后按服务端记录恢复，URL 仅用于路由和查询过滤。所有下列路径的前缀为 `/media/api/v1`。
+[浏览器入口](../frontend/main.jsx) 通过 [原版适配接口](../server/services/original-workbench.mjs) 获取办公身份、navigation、canViewFunds 和当前工作台可见的内容。写入前按动作复核身份。直达无权页面也会先拦截。每项操作使用对象当前 allowedActions，服务端独立重新鉴权。输入与选择只存在当前界面，刷新后按服务端记录恢复，URL 仅用于路由和查询过滤。所有下列路径的前缀为 `/media/api/v1`。
+
+- 普通导稿在 POST /videos 中传 manuscriptRequired=true 与单篇 contentMarkdown，建卡与第一版稿件同事务。现场即拍显式传 false，旧版建卡和在途数据保留原契约。新二创按 remake.spawn 回执开启独立审稿。交接后锁定必审稿件。
+- POST /videos/:videoId/manuscripts/:revisionNo/review 校验版本、审批权限及最新稿件，退稿须说明理由。POST /videos/:videoId/handoffs/:handoffId/reject 仅允许指定剪辑退回可处理的原片。POST /videos/:videoId/cuts/:cutVersionId/request-changes 绑定当前精剪版本和审片权限。普通批注与明确退改分开，后者把任务交回剪辑。
+- GET /videos/:videoId/cuts/:cutVersionId/preview 仅显式离线的受信本地存储可用，单独验证播放授权、当前版本、有效交接、派生证据和摘要。仅在视口内按需读取，无权降级为图标，不发起云存储请求。
+- 档案启用需向 createMediaWorker 显式传入 dossier 依赖，并向 API 提供可信的 dossierAvailable 就绪回调。POST dossier/sync 通过 dossier.dispatch 审计关联已批准的 worker_jobs 与 outbox_jobs。无审批时返回 approval_required。网页通过 archive-approvals 进行费用和数据范围审批。保留原 ai-jobs 接口。成功要求正式档案回读与 pipeline.complete 双重证据。未装配时兼容原排队接口，不消费、不付费，网页禁用同步。
+- `GET /me` 仅在本人当前任期有安全标签时增加 displayName，否则省略该键。OfficePrincipalV1 和旧列表、详情、summary 保持原契约。姓名仅用于纯文本展示。
+- `GET /workbench/videos` 只接受可选的单个 destinationId。`GET /workbench/videos/:videoId/detail` 不接受查询参数。二者均先校验会话、任期和对象读取权，再过滤账号任务、历史修订和有效委派。只从可见对象提取引用，批量匹配同租户、员工、当前任期、在职状态、member、grantVersion、authzVersion、岗位、项目、业务线、账号、作品限制、过期和撤销条件。没有指定人员查询入口。
+- [姓名投影](../server/services/person-labels.mjs) 把 personLabels 放在具体卡片、成片、委派、终审、稿件、批注、发布任务及修订上。每个字典仅对该记录有效，不从父对象借用。同一人在当前派工可显示姓名，在历史记录无法证明任期时仅显示短 ID。代审终审可用关联委派的任期复核。现有普通稿件、批注作者及解决人、实际发布人和记录人的历史操作缺少任期证据，均保守降级。
+- 工作台 latestCut 和详情各版本带 openNoteCount、openMustFixCount、sourceBound、rawBindingStatus、approvalId、approvalDecision、actingForReview。只比较同片同版本预留审计中的 rawVersion 与最新交接，得到 current、stale 或 unknown。列表不含批注正文、存储键、播放句柄或交接凭据。补链保留原成片、终审和回执，交接独立处理。失配时屏蔽旧版上传和文字稿入口，后端仍复验 STALE_HANDOFF。已发进度按当前终审与可见有效任务统计。
+- 直达 `/media/studio#video=<videoId>` 使用单个严格片号指针。先验 /me 与页面权限，再精确匹配工作台列表并复核详情片号。指定片号失效时停止，不选择其他作品。切片、切版和离页销毁播放及待处理请求。片段不发往网关，重新登录可能需要重新选片。
+- 抽屉和 Tab 独立管理取消信号。仅点击后调用专用交接领取接口。关闭、切换、页面隐藏、权限拒绝或满 60 秒立即移除凭据并中止请求。显示期间每 5 秒通过只读工作台详情复核派工、当前交接与授权，超时 4 秒，失败即隐藏。服务端没有推送通道，撤权以浏览器收到的拒绝或复核结果为准。此检查不会再次领取。
+- 投流四格以当前授权、北京时间起止日期（含首尾）、confirmed、daily、exact_video 为准。资金只计 debit，按安全整数分计算，豆数量另计。累计、混投、收入与调整分别披露。播放和添加注明计划口径，不推算自然播放。销售只列当前作品逐日逐账号记录，缺失与显式零分开，部分缺失只附已知小计。流程卡按日期统计所有可见状态。
 
 - `GET /projects/:projectId/lines/:businessLine/accounts/:accountId/crew-options` 要求项目级 video.create，拍摄、剪辑和可选审片分别过滤，不默认首人。二创基于已批准母片并复核 remake.spawn 及建卡权限。
 - `GET /videos/:videoId/cuts/:cutVersionId/reviewer-options` 要求当前剪辑、最新可绑定精剪、对应交接与已验证资产，候选限 acting_reviewer、ops、boss。`GET /videos/:videoId/cuts/:cutVersionId/delegate-options` 要求当前待审精剪的 delegation.write，仅返回 acting_reviewer，排除本人和有效重复委派。三类接口均在线复验调用人，no-store，从本地当前有效授权交集按字段最多返回 200 个 personId 和可选 displayName。提交前仅对选中人员做在线复验，事务内重核同版任期与权限。列表和详情不广播名单。
 - `GET /videos/:videoId/manuscripts/:revisionNo` 依原 video.read 范围按需读取单版正文。页面校验片号、作品版本、修订号，使用 pre.textContent 和 pre-wrap，禁止预取和解析 HTML 或 Markdown。
 - `GET /videos` 仅接受可选的单个 destinationId。返回获授权作品卡、排期、当前交接与成片状态、发布任务摘要、同步状态，以及可用的项目级操作范围。每个附属账号都再按真实任务核权。
 - `GET /videos/:videoId/detail` 读取稿件修订、成片及活跃稿元数据、未失效代审、批注、终审决定、回执历史、二创及写稿参考状态。交接只返回版本、时间和状态。飞书从正式绑定、远端操作和 outbox 状态组合进度，部分成功只投影冲突锚点和原因，不发送原始远端响应。写稿参考使用预览审计中的白名单重建并核对摘要。无资金权的详情不调用效果和资金查询。
-- `GET /imports/ad-candidates` 先验证主体资金资格，再按片号和账号核权。混投按快照审计保存的原项目与业务线复核。仅通过后读取独立分录。未确认、停账、已确认分开表示，已拒绝记录不进入候选区。截图候选仅接受已有授权证据编号和人工核对的数据行，不调用模型。
+- `GET /imports/ad-candidates` 先验证主体资金资格，再按片号和账号核权。混投按快照审计保存的原项目与业务线复核。仅通过后读取独立分录。未确认、停账、已确认分开表示，已拒绝记录不进入候选区，若有已授权拒绝记录则另返 rejectedDates，只含逐条业务日期供流程计数，不查询其资金明细。截图候选仅接受已有授权证据编号和人工核对的数据行，不调用模型。
 - `GET /rules/center` 不写库。最新快照过期、目标不符或内容完整性错误时按异常展示。刷新使用 `POST /rules/:ruleKind/refresh`、空 JSON 对象、来源、两层防伪证明和幂等键。仅接受 pacing_rules 或 banned_words，分别复验 rules.08.refresh 和 rules.09.refresh。开启飞书并向 API 显式注入 ruleReader 的 client、schemas、review、assertAuthorized 和 ttlMs 后，复用原有快照审核流程，外部仅调用 listFields 和 listRecords。缺配置返回 503 FEISHU_DISABLED。没有自动改表或投放动作。
 
 ### 媒体传输

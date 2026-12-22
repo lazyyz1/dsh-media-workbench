@@ -102,6 +102,18 @@ export function record(ctx,{ taskId },b) {
     platform_post_id=?,platform_url=?,published_at=?,version=version+1,updated_at=?
     WHERE tenant_id=? AND publish_task_id=? AND version=?`)
     .run(publisher,person,postId,url,publishedAt,now,tenant,taskId,b.version).changes===1)
+  if (correction) {
+    // Invalidate unconfirmed ad candidates bound to the superseded publish receipt revision.
+    const stale = db.prepare(`SELECT snapshot_id FROM performance_snapshots
+      WHERE tenant_id=? AND video_id=? AND platform=? AND account_id=? AND staging_status='candidate'`)
+      .all(tenant,task.video_id,task.platform,task.account_id)
+    for (const { snapshot_id:sid } of stale) {
+      db.prepare(`UPDATE performance_snapshots SET staging_status='rejected' WHERE tenant_id=? AND snapshot_id=? AND staging_status='candidate'`)
+        .run(tenant,sid)
+      db.prepare(`UPDATE financial_metrics SET staging_status='rejected' WHERE tenant_id=? AND snapshot_id=? AND staging_status='candidate'`)
+        .run(tenant,sid)
+    }
+  }
   return receipt(taskId,{ taskId,revisionNo,version:b.version+1 })
 }
 export function revisions(ctx,{ taskId }) {

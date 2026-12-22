@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "鑫世界 · 海豚日报只读助手",
+  "description": "经本人逐次确认，读取当前海豚视频计划日报并交回发起请求的本机工作台。",
+  "version": "1.0.0",
+  "host_permissions": [
+    "https://www.ieh5.com/home/short-video/launch-data/launch-data*",
+    "http://127.0.0.1/media/ads*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/media/ads*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.ieh5.com/home/short-video/launch-data/launch-data*"
+      ],
+      "js": [
+        "reader.js",
+        "source.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

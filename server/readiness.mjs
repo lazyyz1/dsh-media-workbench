@@ -38,7 +38,7 @@ export function credentialsReady(config,db) {
 export function productionChecks({ config,mode,db,verifier,capabilities,storage }) {
   let queue = null
   const database = safe(() => {
-    if (mode!=='database' || !checkSchema(db) || LATEST_SCHEMA_VERSION!==4 || !protectionIntact(db)) return false
+    if (mode!=='database' || !checkSchema(db) || LATEST_SCHEMA_VERSION<5 || !protectionIntact(db)) return false
     queue = db.prepare(`SELECT
       (SELECT count(*) FROM outbox_jobs WHERE status='pending') pendingOutboxJobs,
       (SELECT count(*) FROM worker_jobs WHERE status IN ('pending','retry')) pendingWorkerJobs,

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { lstatSync,readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -102,6 +103,11 @@ export async function listAllParts(storage, ref) {
     marker = page.nextMarker
   }
 }
+
+// No bucket-name heuristics or structural matches. The preview path accepts
+// only a capability created here and never calls a remote provider on a miss.
+const localReaders=new WeakMap()
+export const localPreviewReader=storage=>localReaders.get(storage)
 
 // On-disk offline store. All paths use server-computed hashes or UUIDs. Publication is atomic.
 export async function createLocalStorageAdapter({ root, pageSize=1000, faults={} }={}) {
@@ -214,5 +220,18 @@ export async function createLocalStorageAdapter({ root, pageSize=1000, faults={}
       await rm(dataPath(ref.objectKey))
     },
   }
+  // Keep the original disk reader behind the capability even if callers
+  // instrument or replace the public storage adapter methods later.
+  if (!dir.startsWith('\\\\') && !dir.startsWith('//')) localReaders.set(adapter,Object.freeze({
+    bucket:adapter.bucket,region:adapter.region,getObjectRange:adapter.getObjectRange,
+    present({object_key:key,object_version_id:version,size_bytes:size}) {
+      if (!lstatSync(dir).isDirectory() || !lstatSync(objectPath(key)).isDirectory()) return false
+      const path=dataPath(key)
+      const data=lstatSync(path),tag=lstatSync(path+'.version')
+      return data.isFile() && data.nlink===1 &&
+        data.size===size && tag.isFile() && tag.nlink===1 && tag.size<=1024 &&
+        readFileSync(path+'.version','utf8')===version
+    },
+  }))
   return assertStorageAdapter(adapter)
 }

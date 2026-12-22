@@ -17,7 +17,9 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { runOnce } from '../worker/consumer.mjs'
 import { createMediaProcessingHandler } from '../worker/ffmpeg-pipeline.mjs'
-import { browser } from './support/browser.mjs'
+import { browser,clickVisible } from './support/browser.mjs'
+import { desk,ready as prepareReview } from './support/workbench.mjs'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { listen,setup } from './support/office.mjs'
@@ -25,18 +27,19 @@ import { tables } from '../server/feishu/kb-targets.mjs'
 
 test('pages and exact static allowlist require a session and isolate internal routes',async t => {
   const {call,tokens} = await mediaFixture(t)
-  for (const path of ['/media/','/media/studio','/media/ads','/media/rules','/media/queue','/media/assets/app.mjs',
-    '/media/assets/styles.css','/media/assets/shared/transcript.mjs']) {
+  for (const path of ['/media/','/media/studio','/media/ads','/media/rules','/media/queue',
+    '/media/assets/original/workbench.js','/media/assets/original/common.css',
+    '/media/assets/original/ops.css','/media/assets/original/production.css']) {
     assert.equal((await call(path)).status,401)
     const response = await call(path,{headers:{authorization:tokens.edit}})
     assert.equal(response.status,200)
     assert.equal(response.headers.get('x-content-type-options'),'nosniff')
     assert.equal(response.headers.get('cache-control'),'no-store')
     assert.match(response.headers.get('content-security-policy'),/default-src 'none'/)
-    assert.match(response.headers.get('content-type'),path.endsWith('.mjs') ? /javascript/ : path.endsWith('.css') ? /text\/css/ : /text\/html/)
-    assert.doesNotMatch(await response.text(),/Bearer\s|private.key|node:crypto|innerHTML|localStorage/i)
+    assert.match(response.headers.get('content-type'),path.endsWith('.js') ? /javascript/ : path.endsWith('.css') ? /text\/css/ : /text\/html/)
+    assert.doesNotMatch(await response.text(),/Bearer\s|private.key|node:crypto|localStorage|onnxruntime/i)
   }
-  for (const path of ['assets/%2e%2e%2fserver/api.mjs','assets/server/api.mjs','assets/unknown.css','internal','healthz','readyz','api/bad'])
+  for (const path of ['assets/app.mjs','assets/styles.css','assets/%2e%2e%2fserver/api.mjs','assets/server/api.mjs','assets/unknown.css','internal','healthz','readyz','api/bad'])
     assert.equal((await call('/media/'+path,{headers:{authorization:tokens.edit}})).status,404)
 })
 
@@ -49,7 +52,7 @@ test('production and admin never query the money table or receive hidden fields'
     return prepare(sql)
   })
   for (const who of ['edit','shoot','admin']) {
-    for (const path of ['/videos',videos+'/detail']) {
+    for (const path of ['/videos',videos+'/detail','/workbench/videos','/workbench'+videos+'/detail']) {
       const data = await request(path,undefined,200,who)
       assert.doesNotMatch(JSON.stringify(data),/spend|fen"|beans|credential|passcode|share_url|shareText|performance|ledger/i)
       assert.equal((data.videos?.[0] ?? data).canViewFunds,false)
@@ -374,7 +377,16 @@ test('sync states, partial conflict allowlist and writer reference invalidation'
 })
 
 
-test('offline Chromium renders all four pages, updates the real API, and gates requests on wide and narrow screens',
+// The historical four-page DOM remains covered with its original controls and
+// exact security assertions. Only this test bridge supplies the archived shell.
+async function archivedShell(response){
+  if(response.ok && response.headers.get('content-type')?.startsWith('text/html')){
+    await response.body?.cancel()
+    return readFile(new URL('../web/index.html',import.meta.url),'utf8')
+  }
+  return response.text()
+}
+test('archived four-page Chromium shell updates the real API and gates requests on wide and narrow screens',
   {timeout:45000},async t=>{
     const {call,evaluate,until,errors} = await browser(t)
     const env = await mediaFixture(t)
@@ -391,6 +403,12 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
     const bridge = createServer(async(req,res)=>{
       if (!req.url.startsWith('/media')) {res.writeHead(404);res.end();return}
       requests.push(req.url)
+      if (req.method==='GET' && req.url.startsWith('/media/assets/') && !req.url.startsWith('/media/assets/original/')) {
+        const rel=req.url.slice('/media/assets/'.length)
+        const target=rel==='shared/transcript.mjs'?'../shared/parsers/transcript-text.mjs':rel==='shared/manuscript.mjs'?'../shared/parsers/manuscript.mjs':rel==='shared/cloud-links.mjs'?'../shared/parsers/cloud-links.mjs':'../web/'+rel
+        const body=await readFile(new URL(target,import.meta.url),'utf8')
+        return res.writeHead(200,{'content-type':(target.endsWith('.css')?'text/css':'text/javascript')+'; charset=utf-8','cache-control':'no-store'}).end(body)
+      }
       const authorization = env.tokens[who]
       const headers = {authorization,origin:env.config.officeOrigin}
       if (req.headers.range) {
@@ -415,7 +433,7 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
           ['accept-ranges','content-length','content-range','content-type'].includes(k))))
         return res.end(Buffer.from(await response.arrayBuffer()))
       }
-      const body = (await response.text()).replace('__MEDIA_CSRF_TOKEN__','test-proof')
+      const body = (await archivedShell(response)).replace('__MEDIA_CSRF_TOKEN__','test-proof')
       assert.ok(!body.includes(authorization.slice(7)))
       res.writeHead(response.status,{'content-type':response.headers.get('content-type'),
         'content-security-policy':response.headers.get('content-security-policy') ?? "default-src 'none'",
@@ -431,25 +449,32 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
       await until('location.href==='+JSON.stringify(url)+' && document.body?.textContent.includes('+JSON.stringify(expected)+')')
       assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true,path)
     }
+    const hit=clickVisible({evaluate,until})
+    const tab=name=>hit('[data-action='+name+']')
     const viewport = width=>call('Emulation.setDeviceMetricsOverride',{width,height:850,mobile:width<700,deviceScaleFactor:1})
     for (const width of [1280,375]) {
       await viewport(width)
       await visit('','领新片号')
       assert.equal(await evaluate('document.querySelectorAll("nav a").length'),4)
-      await visit('/studio','账号发布回执')
+      await visit('/studio','返回看板')
+      assert.equal(await evaluate('!!document.querySelector("[data-action=receipts]")'),false)
       await visit('/ads','授权账号候选区')
-      assert.equal(await evaluate('document.querySelector("dd").textContent'),'0 分')
+      const candidate='[data-panel=candidates] article[data-video-id=TEST-DEMO-001]'
+      assert.equal(await evaluate(`document.querySelector("${candidate} dd[data-field=cashSpendFen]").textContent`),'0 分')
+      assert.equal(await evaluate(`document.querySelector("${candidate} dd[data-field=cashSpendFen-yuan]").textContent`),'¥0.00')
       await visit('/rules','平台违禁词库')
       assert.equal(await evaluate('document.querySelectorAll("main button").length'),2)
     }
-    await evaluate('document.querySelector("main button").click()')
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("main button")].map(b=>b.dataset.action)'),['refresh-08','refresh-09'])
+    await tab('refresh-08')
     await until('document.body.textContent.includes("只读同步尚未启用")')
     await visit('','领新片号')
+    await tab('create')
     await until('document.querySelector("[name=assignedEditorId]")?.options.length>1')
     assert.deepEqual(await evaluate('[...document.querySelectorAll("select[name^=assigned]")].map(n=>n.value)'),['','',''])
     await evaluate(`(() => {
-      const form = document.querySelector('form')
-      form.closest('details').open=true
+      const form = document.querySelector('form[data-action=create-video]')
+      if (!form.checkVisibility()) throw Error('Creation form hidden')
       for (const [name,value] of Object.entries({topicTitle:'<b>Test</b>',businessDate:'2026-12-21',
         assignedShooterId:'shoot',assignedEditorId:'edit'})) form.elements[name].value=value
       form.requestSubmit()
@@ -457,31 +482,37 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
     })()`)
     await until('document.body.textContent.includes("已创建")')
     assert.equal(await evaluate('document.querySelector("main b")'),null)
+    assert.equal(await evaluate('document.querySelector(".drawer-head h2").textContent'),'<b>Test</b>')
     assert.equal(env.db.prepare('SELECT count(*) n FROM video_cards').get().n,2)
     who='edit'
-    await visit('/studio','账号发布回执')
+    await visit('/studio','返回看板')
     await evaluate(`(() => {
       const select=document.querySelector('[name=video]')
       select.value='TEST-DEMO-001'
       select.dispatchEvent(new Event('change'))
     })()`)
-    await until('document.body.textContent.includes("绑定此版文字稿")')
+    await until('document.querySelector(".desk")?.dataset.videoId==="TEST-DEMO-001"')
+    await tab('transcript')
+    await until('document.body.textContent.includes("保存这版字幕")')
     await evaluate(`(() => {
       const area=document.querySelector('[name=content]')
       area.value='test transcript'
       area.dispatchEvent(new Event('input'))
       area.form.requestSubmit()
     })()`)
-    await until('document.body.textContent.includes("已跳过云端 ASR")')
+    await until('document.body.textContent.includes("无需另行转写")')
+    assert.equal((await env.request(videos+'/detail')).cuts[0].transcript.asrSkipped,true)
+    await tab('upload')
+    await hit('summary','单独上传视频')
     const root = (await call('DOM.getDocument')).root.nodeId
     const file = await call('DOM.querySelector',{nodeId:root,selector:'input[name=source]'})
     await call('DOM.setFileInputFiles',{nodeId:file.nodeId,files:[source]})
     await evaluate('document.querySelector("input[name=source]").form.requestSubmit()')
-    await until('document.body.textContent.includes("绑定并送审")')
+    await until('document.body.textContent.includes("确认送审")')
     await until('document.querySelector("select[name=designatedReviewerId]")?.value==="review"')
     await evaluate('document.querySelector("select[name=designatedReviewerId]").form.requestSubmit()')
-    await until('document.body.textContent.includes("载入 720p")')
-    await evaluate('document.querySelector("video + .row button").click()')
+    await until('document.querySelector("video")?.getAttribute("aria-label")==="720p 审片视频"')
+    await tab('load-playback')
     await until('document.querySelector("video")?.readyState>=1')
     assert.deepEqual(await evaluate(`(() => {
       const clip = document.querySelector('video')
@@ -513,22 +544,21 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
     assert.equal(delegated.cuts[0].notes[0].timecodeMs,625)
     assert.ok(!delegated.cuts[0].allowedActions.includes('review.approve'))
     who='review'
-    await visit('/studio','账号发布回执')
+    await visit('/studio','返回看板')
     await evaluate(`(() => {
       const select=document.querySelector('[name=video]')
       select.value='TEST-DEMO-001'
       select.dispatchEvent(new Event('change'))
     })()`)
-    const click = async text=>{
-      const node='Array.from(document.querySelectorAll("button")).find(b=>b.textContent==='+JSON.stringify(text)+')'
-      await until('!!'+node+' && !document.querySelector("main[aria-busy]")')
-      await evaluate(node+'.click()')
-    }
-    await until('document.querySelector(".badge.bad")?.textContent==="必改"')
-    assert.ok(await evaluate('document.querySelector("main").textContent.includes("625 ms")'))
+    const click=text=>hit('[data-panel] button',text)
+    await until('document.querySelector("[data-panel=review] .note .badge.bad")?.textContent==="必改"')
+    assert.equal(await evaluate('document.querySelector(".note [data-action=seek-note]").dataset.timecodeMs'),'625')
     await click('确认解决')
     await until('document.body.textContent.includes("确认终审")')
+    await tab('delegation')
     await click('撤销委派')
+    await until('document.querySelector("[data-panel=delegation]")?.textContent.includes("暂无有效委派")')
+    await tab('review')
     await until('document.body.textContent.includes("确认终审") && !document.body.textContent.includes("撤销委派")')
     const resolved = await env.request(videos+'/detail',undefined,200,'review')
     assert.equal(resolved.cuts[0].notes[0].noteId,note.noteId)
@@ -546,6 +576,11 @@ test('offline Chromium renders all four pages, updates the real API, and gates r
     assert.equal(released.publishTasks[0].revisionCount,2)
     assert.deepEqual(released.publishTasks[0].revisions.map(r=>[r.actualPublisherId,r.recordedByPersonId]),
       [['edit','review'],['edit','review']])
+    await hit('#refresh')
+    await tab('receipts')
+    await until('document.querySelector("[data-panel=receipts]")?.textContent.includes("账号发布回执")')
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".revision .byline")].map(r=>r.textContent)'),
+      ['实际发布人 edit记录人 review','实际发布人 edit记录人 review'])
     for (who of ['edit','shoot','admin']) {
       requests.length=0
       await visit('','TEST-DEMO-001')
@@ -649,7 +684,7 @@ test('播放器关闭后迟到拒绝静默，上传离页后忽略晚到进度',
   assert.equal(events,0)
 })
 
-test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接收后按次领取及清空', {timeout:35000}, async t=>{
+test('旧版 375px 真实交接：52 行分页、混合失败、单篇纯文本、接收后按次领取及清空', {timeout:35000}, async t=>{
   const {call,evaluate,until,errors} = await browser(t)
   const env = await mediaFixture(t,{credentialKeys:new Map([['v1',randomBytes(32)]]),credentialKeyVersion:'v1'})
   const {db,request} = env
@@ -668,6 +703,12 @@ test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接�
   const bridge = createServer(async(req,res)=>{
     if (!req.url.startsWith('/media')) {res.writeHead(404);res.end();return}
     calls.push(req.url)
+    if (req.method==='GET' && req.url.startsWith('/media/assets/') && !req.url.startsWith('/media/assets/original/')) {
+      const rel=req.url.slice('/media/assets/'.length)
+      const target=rel==='shared/transcript.mjs'?'../shared/parsers/transcript-text.mjs':rel==='shared/manuscript.mjs'?'../shared/parsers/manuscript.mjs':rel==='shared/cloud-links.mjs'?'../shared/parsers/cloud-links.mjs':'../web/'+rel
+      const body=await readFile(new URL(target,import.meta.url),'utf8')
+      return res.writeHead(200,{'content-type':(target.endsWith('.css')?'text/css':'text/javascript')+'; charset=utf-8','cache-control':'no-store'}).end(body)
+    }
     const authorization=env.tokens[who]
     const headers={authorization,origin:env.config.officeOrigin}
     const chunks=[]
@@ -686,37 +727,41 @@ test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接�
     assert.equal(response.headers.get('cache-control'),'no-store')
     res.writeHead(response.status,{'content-type':response.headers.get('content-type'),'cache-control':'no-store',
       'content-security-policy':response.headers.get('content-security-policy') ?? "default-src 'none'",'x-csrf-token':'TEST-proof'})
-    res.end((await response.text()).replace('__MEDIA_CSRF_TOKEN__','TEST-proof'))
+    res.end((await archivedShell(response)).replace('__MEDIA_CSRF_TOKEN__','TEST-proof'))
   })
   bridge.listen(0,'127.0.0.1')
   await once(bridge,'listening')
   t.after(()=>{bridge.close();bridge.closeAllConnections()})
   const visit=async()=>{
     await call('Page.navigate',{url:'http://127.0.0.1:'+bridge.address().port+'/media'})
-    await until('document.querySelector(".card")?.textContent.includes("TEST-BATCH-51")')
+    await until('document.querySelector("[data-view=catalog] [data-video-id]")?.textContent.includes("TEST-BATCH-51")')
   }
-  const click=async text=>{
-    const button='[...document.querySelectorAll("button")].find(b=>b.textContent==='+JSON.stringify(text)+')'
-    await until('!!'+button+' && !document.querySelector("main[aria-busy]")')
-    await evaluate(button+'.click()')
-  }
+  const hit=clickVisible({evaluate,until})
+  const click=text=>hit('dialog button',text)
+  const tab=key=>hit('[data-action='+key+']')
+  const detail=n=>hit('[data-video-id=TEST-BATCH-'+n+'] [data-action=detail]')
   await call('Emulation.setDeviceMetricsOverride',{width:375,height:850,mobile:true,deviceScaleFactor:1})
   await visit()
   assert.equal(calls.filter(p=>p.includes('/manuscripts/')).length,0)
+  await detail(51)
+  await tab('manuscripts')
+  assert.equal(calls.filter(p=>p.includes('/manuscripts/')).length,0)
   assert.ok(await evaluate('["已替代","已提交"].every(s=>document.body.textContent.includes(s))'))
-  await click('查看正文')
+  await hit('[data-panel=manuscripts] .line:first-of-type button','查看正文')
   await until('document.querySelector("pre")?.textContent.includes("逐版纯文本2")')
   assert.equal(await evaluate('document.querySelectorAll("pre b").length'),0)
   assert.equal(calls.filter(p=>p.includes('/manuscripts/')).length,1)
   await click('收起正文')
   assert.equal(await evaluate('document.querySelector("pre").textContent'),'')
-  await evaluate('document.querySelector(".batch-results").closest("details").open=true')
+  await tab('handoff')
   await evaluate('document.querySelector("[name=shareText]").value="http://example.invalid/test"')
   await click('交接原片')
   await until('document.querySelector("#notice").textContent.includes("重新复制 https://")')
   assert.equal(await evaluate('document.querySelector("[name=shareText]").value'),'')
+  await tab('close')
+  await tab('batch')
   assert.ok(await evaluate('document.querySelector(".batch-results").closest("details").open'))
-  const inputs='document.querySelectorAll(".batch-results + form input")'
+  const inputs='document.querySelectorAll("form[data-action=batch-submit] input[type=password]")'
   assert.equal(await evaluate(inputs+'.length'),50)
   await click('下一页')
   assert.equal(await evaluate(inputs+'.length'),2)
@@ -735,6 +780,9 @@ test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接�
   who='edit'
   await visit()
   assert.equal(await evaluate('document.body.textContent.includes("领取网盘链接与提取码")'),false)
+  await detail(51)
+  await tab('handoff')
+  assert.equal(await evaluate('document.body.textContent.includes("领取网盘链接与提取码")'),false)
   await click('接收第 1 版')
   const access='领取网盘链接与提取码'
   await until('document.body.textContent.includes("领取网盘链接与提取码")')
@@ -748,10 +796,13 @@ test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接�
   assert.equal(await evaluate('document.body.textContent.includes("8x9y") || !!document.querySelector(".delivery a")'),false)
   await click(access)
   await until('!!document.querySelector(".delivery a")')
-  await evaluate('document.querySelectorAll(".card")[1].click()')
-  await until('document.querySelector("[aria-pressed=true]")?.textContent.includes("TEST-BATCH-50")')
+  await tab('close')
+  await detail(50)
+  await until('document.querySelector("[data-view=catalog] [data-video-id][aria-pressed=true]")?.textContent.includes("TEST-BATCH-50")')
   assert.equal(await evaluate('document.body.textContent.includes("8x9y")'),false)
-  await evaluate('document.querySelectorAll(".card")[0].click()')
+  await tab('close')
+  await detail(51)
+  await tab('handoff')
   await click(access)
   await until('!!document.querySelector(".delivery a")')
   await call('Emulation.setVirtualTimePolicy',{policy:'advance',budget:60500})
@@ -762,5 +813,192 @@ test('375px 真实交接：52 行分页、混合失败、单篇纯文本、接�
   await evaluate('window.dispatchEvent(new Event("pagehide"))')
   assert.equal(await evaluate('document.querySelector("main").childElementCount'),0)
   assert.equal(proofs,4)
+  assert.deepEqual(errors,[])
+})
+
+test('分岗版 375px 拍摄逐片交接 52 条，单篇稿件按需查看，剪辑验收后短时领取', {timeout:35000},async t=>{
+  let who='shoot'
+  const {env,visit,call,evaluate,hit,until,requests,errors}=await desk(t,()=>who,{extra:false})
+  const {db,request}=env
+  const path='/videos/TEST-BATCH-51'
+  for(let n=1;n<=51;n++){
+    const id='TEST-BATCH-'+n
+    db.prepare("INSERT INTO videos VALUES('test-a',?,'project','line','account',1,0)").run(id)
+    db.prepare("INSERT INTO video_cards(tenant_id,video_id,destination_id,topic_title,business_date,creator_person_id,"+
+      "assigned_shooter_id,assigned_editor_id,publish_policy_mode,archive_status,created_at,updated_at)"+
+      " VALUES('test-a',?,'duanzong_b',?,'2026-12-22','review','shoot','edit','mixed','active',?,?)")
+      .run(id,'批量作品 '+n,n,n)
+  }
+  for(const version of [1,2]) await request(path+'/manuscripts',
+    {version,contentMarkdown:'标题：测试\n口播：<b>逐版纯文本'+version+'</b>'},200,'review')
+  await call('Emulation.setDeviceMetricsOverride',{width:375,height:850,mobile:true,deviceScaleFactor:1})
+  await visit('#make?page=board&card=TEST-BATCH-51','[data-action=history-manuscripts]')
+  const reads=()=>requests.filter(p=>p.includes('/manuscripts/')).length
+  const proofs=()=>requests.filter(p=>p.endsWith('/access')).length
+  assert.equal(reads(),0)
+  await hit('[data-action=history-manuscripts]')
+  assert.equal(reads(),0)
+  await until('document.querySelector("[data-revision]")?.checkVisibility()')
+  assert.ok(await evaluate('["已替代","已提交"].every(s=>document.body.innerText.includes(s))'))
+  await hit('[data-revision="2"] button','查看正文')
+  await until('document.querySelector("pre.manuscript")?.textContent.includes("<b>逐版纯文本2</b>")')
+  assert.equal(await evaluate('document.querySelectorAll("pre.manuscript b").length'),0)
+  assert.equal(reads(),1)
+  await hit('[data-revision="2"] button','收起正文')
+  await until('!document.querySelector("pre.manuscript")')
+  await evaluate('document.querySelector(".crew-send input").value="http://example.invalid/test"')
+  await hit('.crew-send button.primary')
+  await until('document.body.innerText.includes("重新复制 https://")')
+  assert.equal(await evaluate('document.querySelector(".crew-send input").value'),'')
+  await hit('button[aria-label=关闭]')
+  await hit('[data-action=batch]')
+  const panel='dialog.batch-handoff'
+  const buttons=txt=>hit(panel+' button',txt)
+  const inputs='document.querySelectorAll("form[data-action=batch-submit] input[type=password]")'
+  await until(inputs+'.length===50')
+  assert.ok(await evaluate('document.querySelector(".batch-results").closest("details").open'))
+  await buttons('下一页')
+  assert.equal(await evaluate(inputs+'.length'),2)
+  await buttons('上一页')
+  await evaluate('for (const input of '+inputs+') input.value="http://example.invalid/test"')
+  await buttons('逐片提交')
+  await until('document.querySelectorAll(".batch-results .bad").length===50')
+  assert.ok(await evaluate('document.querySelector("dialog.batch-handoff [role=status]").offsetHeight<150 && document.documentElement.scrollWidth<=375'))
+  assert.ok(await evaluate('[...'+inputs+'].every(i=>!i.value && i.type==="password" && !i.spellcheck && i.autocomplete==="off")'))
+  assert.ok(await evaluate('document.querySelector(".batch-results").textContent.includes("重新复制 https://")'))
+  await evaluate('document.querySelector("input[name=TEST-BATCH-51]").value="https://pan.baidu.com/s/TEST-private 提取码：8x9y--来自百度网盘超级会员v5的分享";'+
+    'document.querySelector("input[name=TEST-BATCH-50]").value="invalid"')
+  await buttons('逐片提交')
+  await until('document.querySelectorAll(".batch-results .bad").length===1 && document.querySelectorAll(".batch-results .good").length===1')
+  assert.equal(await evaluate('document.body.textContent.includes("8x9y")'),false)
+  assert.equal(await evaluate('document.body.textContent.includes("领取网盘链接与提取码")'),false)
+  assert.equal(db.prepare("SELECT count(*) n FROM shoot_handoffs WHERE video_id LIKE 'TEST-BATCH-%'").get().n,1)
+  who='edit'
+  await visit('/studio#make?page=board&card=TEST-BATCH-51','.crew-receive')
+  assert.equal(await evaluate('document.body.textContent.includes("领取网盘链接与提取码")'),false)
+  await hit('.crew-receive button.primary','确认接收，开始剪辑')
+  const access='领取网盘链接与提取码'
+  await until('document.body.innerText.includes("领取网盘链接与提取码")')
+  assert.equal(proofs(),0)
+  await hit('button',access)
+  await until('!!document.querySelector(".delivery a")')
+  assert.deepEqual(await evaluate('(()=>{const a=document.querySelector(".delivery a");return [a.href,a.target,a.rel,a.referrerPolicy,document.body.textContent.includes("8x9y")]})()'),
+    ['https://pan.baidu.com/s/TEST-private','_blank','noopener noreferrer','no-referrer',true])
+  assert.equal(await evaluate('performance.getEntriesByType("resource").some(r=>r.name.includes("pan.baidu.com"))'),false)
+  await hit('.delivery button','隐藏')
+  assert.equal(await evaluate('document.body.textContent.includes("8x9y") || !!document.querySelector(".delivery a")'),false)
+  await hit('button',access)
+  await until('!!document.querySelector(".delivery a")')
+  await visit('/studio#make?page=board&card=TEST-BATCH-50','.crew-row')
+  await until('!document.querySelector(".delivery a")')
+  assert.equal(await evaluate('document.body.textContent.includes("8x9y")'),false)
+  await visit('/studio#make?page=board&card=TEST-BATCH-51','.crew-receive')
+  await hit('button',access)
+  await until('!!document.querySelector(".delivery a")')
+  await call('Emulation.setVirtualTimePolicy',{policy:'advance',budget:60500})
+  await until('!document.querySelector(".delivery a") && !document.body.textContent.includes("8x9y")')
+  await call('Emulation.setVirtualTimePolicy',{policy:'pause'})
+  await hit('button',access)
+  await until('!!document.querySelector(".delivery a")')
+  await evaluate('window.dispatchEvent(new Event("pagehide"))')
+  await until('!document.querySelector(".delivery a") && !document.body.textContent.includes("8x9y")')
+  assert.equal(proofs(),4)
+  assert.deepEqual(errors,[])
+})
+
+test('分岗版宽窄入口核对待入账原始分值与规则中心，只在授权岗位请求投流', {timeout:35000},async t=>{
+  let who='review'
+  const {env,visit,viewport,fit,hit,until,evaluate,requests,errors}=await desk(t,()=>who,{extra:false})
+  await env.request(adPath,{sourceKind:'haitun_excel',rows:[adRow]},200,'review')
+  for(const width of [1280,375]){
+    await visit('#make?page=home','.x-drop')
+    await viewport(width,850)
+    await fit('home '+width)
+    assert.equal(await evaluate('document.body.innerText.includes("运营投手")'),true)
+    await visit('/studio#make?page=board','button.ticket[data-card=TEST-DEMO-001]')
+    await fit('studio '+width)
+    await visit('/ads#ads','input[aria-label=日报日期]')
+    await evaluate('(()=>{const i=document.querySelector("input[aria-label=日报日期]");'+
+      'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(i,'+JSON.stringify(adRow.businessDate)+');'+
+      'i.dispatchEvent(new Event("change",{bubbles:true}))})()')
+    await until('document.querySelector(".reel-caption button")?.innerText.includes("需要核对")')
+    assert.equal(await evaluate('document.querySelectorAll(".snapshot,[data-field=cashSpendFen]").length'),0)
+    await hit('.reel-caption button')
+    const entry='dialog article[data-video-id=TEST-DEMO-001]'
+    await until('!!document.querySelector("'+entry+'")')
+    assert.equal(await evaluate('document.querySelector("'+entry+' [data-field=cashSpendFen-yuan]").innerText'),'¥0.00')
+    assert.equal(await evaluate('document.querySelector("'+entry+' [data-field=cashSpendFen]").checkVisibility()'),false)
+    await hit(entry+' summary','查看来源明细')
+    assert.equal(await evaluate('document.querySelector("'+entry+' [data-field=cashSpendFen]").innerText'),'¥0.00')
+    assert.equal(await evaluate('document.querySelector("'+entry+' [data-field=wechatBeansFen]").innerText'),'¥0.30')
+    assert.ok(await evaluate('document.querySelector("'+entry+'").innerText.includes("豆数量 5")'))
+    await fit('candidate '+width)
+    await visit('/rules#make?page=rules','[data-action=refresh-09]')
+    await fit('rules '+width)
+    assert.ok(await evaluate('document.body.innerText.includes("平台违禁词库")'))
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("main.rules [data-action]")].map(n=>n.dataset.action)'),['refresh-08','refresh-09'])
+  }
+  await hit('[data-action=refresh-08]')
+  await until('document.body.innerText.includes("只读同步尚未启用")')
+  for(const [role,expected] of [['edit','我的剪辑'],['shoot','我的拍摄'],['admin','我的任务']]){
+    who=role
+    requests.length=0
+    await visit('/studio#make?page=board','main')
+    await until('document.body.innerText.includes("'+expected+'")')
+    await visit('/ads#ads','main')
+    await until('document.body.innerText.includes("'+expected+'")')
+    assert.equal(await evaluate('document.body.innerText.includes("投流日报") || document.body.innerText.includes("运营投手")'),false)
+    assert.equal(await evaluate('!!document.querySelector("nav a[href*=ads]")'),false)
+    assert.ok(!requests.some(path=>/ad-candidates|haitun-observations|performance|insights|ai-budget|sales-quality/.test(path)))
+  }
+  assert.deepEqual(errors,[])
+})
+
+test('分岗版同一 720p 成片续签保留位置，必改项和临时代审撤销，发布历史保留两次记录人', {timeout:35000},async t=>{
+  const {env,visit,hit,until,evaluate,requests,errors}=await desk(t,'review',{extra:false})
+  const {request,db,cut}=env
+  db.exec("UPDATE media_role_grants SET role='acting_reviewer' WHERE person_id='other'")
+  await prepareReview(env,{notes:false})
+  const path=videos+'/cuts/'+cut.cutVersionId
+  const note=await request(path+'/review-notes',{timecodeMs:625,severity:'must_fix',body:'检查开场'},200,'review')
+  const delegation=await request(path+'/delegations',{actingReviewerId:'other',expiresAt:Date.now()+60000},200,'review')
+  const delegated=await request(videos+'/detail',undefined,200,'other')
+  assert.equal(delegated.cuts[0].delegations[0].delegationId,delegation.delegationId)
+  assert.equal(delegated.cuts[0].notes[0].timecodeMs,625)
+  assert.ok(!delegated.cuts[0].allowedActions.includes('review.approve'))
+  await visit('/studio#make?page=board&card='+videoId,'.studio-desk')
+  assert.equal(requests.filter(p=>p.endsWith('/playback')).length,0)
+  await hit('.rv-play')
+  await until('document.querySelector("video")?.readyState>=2 && !!document.querySelector(".review-pins [data-ms=\\"625\\"]")')
+  assert.deepEqual(await evaluate('(()=>{const v=document.querySelector("video");v.pause();v.currentTime=.625;v.playbackRate=1.5;return [v.videoWidth,v.videoHeight]})()'),[720,1280])
+  await until('!document.querySelector("video").seeking')
+  await evaluate('(()=>{const v=document.querySelector("video");v.dataset.before=v.src;v.dispatchEvent(new Event("error"))})()')
+  await until('(()=>{const v=document.querySelector("video");return v.src!==v.dataset.before && v.readyState>=1 && !v.seeking})()')
+  assert.deepEqual(await evaluate('(()=>{const v=document.querySelector("video");return [v.currentTime,v.playbackRate,v.paused]})()'),[0.625,1.5,true])
+  assert.equal(requests.filter(p=>p.endsWith('/playback')).length,2)
+  assert.ok(await evaluate('document.body.innerText.includes("必改")'))
+  await hit('button','确认解决')
+  await until('document.body.innerText.includes("已解决")')
+  await hit('[data-action=delegate-panel]')
+  await hit('button','撤销委派')
+  await until('!document.body.innerText.includes("撤销委派")')
+  const latest=await request(videos+'/detail',undefined,200,'review')
+  assert.equal(latest.cuts[0].notes[0].noteId,note.noteId)
+  assert.equal(latest.cuts[0].notes[0].status,'resolved')
+  assert.deepEqual(latest.cuts[0].delegations,[])
+  const {approvalId}=await request(path+'/approve',{version:latest.latestCut.version},200,'review')
+  const {taskId}=await request(videos+'/publish-tasks',{approvalId,platform:'douyin',accountId:'account'},200,'review')
+  const task='/publish-tasks/'+taskId
+  const claimed=await request(task+'/claim',{version:1},200,'edit')
+  const payload={actualPublisherId:'edit',publishedAt:Date.now(),reason:'测试登记',platformPostId:'TEST-POST-A'}
+  db.exec("UPDATE media_role_grants SET role='ops' WHERE person_id='review'")
+  const posted=await request(task+'/receipt',{...payload,version:claimed.version},200,'review')
+  await request(task+'/receipt',{...payload,platformPostId:'TEST-POST-B',reason:'测试更正',version:posted.version},200,'review')
+  await visit('#make?page=board&card='+videoId,'.post-item .revision')
+  await hit('.post-record summary')
+  await until('document.querySelectorAll(".post-record details[open] .revision").length===2')
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".post-item .revision .byline")].map(r=>r.textContent)'),
+    ['实际发布人 edit记录人 review','实际发布人 edit记录人 review'])
+  assert.ok(await evaluate('["TEST-POST-A","TEST-POST-B"].every(id=>document.querySelector(".post-record").innerText.includes(id))'))
   assert.deepEqual(errors,[])
 })

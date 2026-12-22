@@ -34,7 +34,7 @@ export async function paidTask(ctx,task) {
     conflict(sha256(bytes)===saved.digest,'RESULT_MISMATCH')
     await checkpoint()
     scope()
-    return validateTask(db,input,task,JSON.parse(bytes))
+    return validateTask(db,input,task,JSON.parse(bytes),ctx.projection)
   }
   if (!['APPROVED','BUDGET_RESERVED'].includes(job.status)) {
     // Query the billing record, never the paid completions endpoint. A confirmed
@@ -73,7 +73,7 @@ export async function paidTask(ctx,task) {
     await checkpoint()
     scope()
     ledger.query(id)
-    const value = validateTask(db,input,task,result)
+    const value = validateTask(db,input,task,result,ctx.projection)
     const bill = await confirmCharge(readCharge,{ requestId,jobId:id,model:result.model,
       providerResponseId:result.providerResponseId,usage:result.usage },ctx.signal)
     await checkpoint()
@@ -87,7 +87,7 @@ export async function paidTask(ctx,task) {
     let candidate
     ledger.settle(id,bill,j => {
       scope()
-      validateTask(db,input,task,result)
+      validateTask(db,input,task,result,ctx.projection)
       if (ad) candidate = stageCandidate(db,actorOf(j),input,result.output)
       audit(db,actorOf(j),'ai.result',id,JSON.stringify({ model:result.model,digest:sha256(bytes),task,candidate,
         evidenceIds:value.evidenceIds ?? [input.ad?.assetId ?? input.transcriptId],

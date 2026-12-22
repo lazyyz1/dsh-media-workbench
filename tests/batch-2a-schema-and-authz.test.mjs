@@ -67,7 +67,7 @@ test('v4 全部 STRICT，租户键、日期、片号、拍剪分离和稿件约�
   const { db, cut } = fixture(t)
   assert.ok(checkSchema(db))
   const tables = db.prepare("SELECT name,strict FROM pragma_table_list WHERE name NOT LIKE 'sqlite_%'").all()
-  assert.equal(tables.length,48)
+  assert.equal(tables.length,54)
   assert.ok(tables.every(row => row.strict === 1))
   const sequence = db.prepare("INSERT INTO video_number_sequences VALUES('test-a',?,?,?)")
   for (const prefix of ['DZ','TG','SS']) sequence.run(prefix,'261221',1)

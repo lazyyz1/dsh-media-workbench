@@ -16,9 +16,11 @@ export function renderDossierFunnelSvg(dossier, options = {}) {
   label(1518,98,mode === 'paid' ? '投放观测' : '自然流观测',30,'white',600,'end')
   label(1518,145,'数据与视听节奏',22,'#b7cde2',400,'end')
   box(34,212,728,676,'white')
-  label(74,275,'01    ' + (mode === 'paid' ? '投放漏斗' : '自然流漏斗'),34,'#122c4c',700)
-  label(720,273,'按阶段排列',22,'#526580',400,'end')
-  funnel.forEach(([key,n,suffix],i) => {
+  label(74,275,'01    ' + (financial&&dossier.materialReview?'本片表现':mode === 'paid' ? '投放漏斗' : '自然流漏斗'),34,'#122c4c',700)
+  label(720,273,financial&&dossier.materialReview?'海豚素材口径':'按阶段排列',22,'#526580',400,'end')
+  const material=financial&&dossier.materialReview
+  const stages=material?[['素材浏览',material.views],['点击人数',m.clickPeople],['添加次数',m.addCount],['转发次数',m.shares]]:funnel
+  stages.forEach(([key,n,suffix],i) => {
     const x = 76 + i*36, y = 314 + i*105
     svg.push(`<path d="M${x} ${y} H${796-x} l-30 88 H${x+30} Z" fill="${colors[i]}"/>`)
     label(x+55,y+55,key,27,'white')
@@ -26,7 +28,7 @@ export function renderDossierFunnelSvg(dossier, options = {}) {
     label(741-x,y+56,value,value.length > 10 ? 24 : 37,'white',700,'end')
   })
   box(69,757,656,96,'#eff5fc')
-  const footer = financial ? [['消耗',money(m.spendFen)],['添加成本',money(m.costPerAddedFen)],['空耗率',display(m.idleSpendPct,'%')]]
+  const footer = financial ? [['消耗',money(m.spendFen)],material&&!m.addPeople?['每位点击',money(material.clickCostFen)]:['添加成本',money(m.costPerAddedFen)],['空耗率',display(m.idleSpendPct,'%')]]
     : [['数据口径',mode === 'paid' ? '付费播放' : '自然播放'],['缺失值','待核'],['真实零','保留']]
   footer.forEach(([name,value],i) => {
     label(174+i*220,791,name,21,'#51677e',500,'middle')

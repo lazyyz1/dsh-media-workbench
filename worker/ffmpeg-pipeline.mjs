@@ -149,8 +149,16 @@ async function encodeProxy(inputPath,outputPath,src,opts) {
   const path = localPath(outputPath)
   const { threads,maxOutputBytes } = limits(opts)
   const map = ['-map','0:v:0','-map','0:a:0','-fps_mode:v','passthrough']
+  // Measure the decoded source on the existing null-output path. The proxy
+  // output keeps its original filters and timestamps, with no second source pass.
+  const measure=opts.dossierFrames && opts.workDir ? [
+    '-vf','scale=160:-2,scdet=threshold=10,metadata=mode=print:key=lavfi.scd.time:file=scenes.txt',
+    '-af','silencedetect=noise=-45dB:d=0.35,ametadata=mode=print:key=lavfi.silence_start:file=quiet-in.txt,'+
+      'ametadata=mode=print:key=lavfi.silence_end:file=quiet-out.txt,ebur128=metadata=1:peak=true,'+
+      'ametadata=mode=print:key=lavfi.r128.I:file=loudness.txt,ametadata=mode=print:key=lavfi.r128.true_peak:file=peak.txt'
+  ]:[]
   const log = await execute(false,['-nostats','-stats_period','30','-progress','pipe:1','-abort_on','empty_output_stream',
-    ...demuxers,'-i',localPath(inputPath),...map,'-f','null','-',
+    ...demuxers,'-i',localPath(inputPath),...map,...measure,'-f','null','-',
     ...map,'-map_metadata','-1','-map_chapters','-1','-enc_time_base:v','demux','-vf',`scale=${scale},setsar=1`,
     '-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k',
     '-movflags','+faststart','-f','mp4','-threads',String(threads),'-fs',String(maxOutputBytes),path],opts)
@@ -165,6 +173,23 @@ async function encodeProxy(inputPath,outputPath,src,opts) {
     (info.height>info.width)===portrait && Math.abs(info.durationMs-src.durationMs)<=250,'PROXY_INVALID')
   await decode(path,opts)
   return { ...info,atoms,recipe:proxyRecipe,sha256:await digest(path,opts.signal) }
+}
+
+async function readMeasurements(source,dir) {
+  async function values(name) {
+    const path=join(dir,name+'.txt')
+    validate((await lstat(path)).size<=8*MiB,'MEASUREMENT_OVERFLOW')
+    const text=await readFile(path,'utf8')
+    return text.split(/\r?\n/).filter(line=>line.startsWith('lavfi.')).map(line=>Number(line.split('=')[1])).filter(Number.isFinite)
+  }
+  const [cuts,starts,ends,loudness,peaks]=await Promise.all(['scenes','quiet-in','quiet-out','loudness','peak'].map(values))
+  const seconds=source.audioDurationMs/1000
+  const silence=starts.reduce((sum,n,i)=>sum+Math.max(0,Math.min(ends[i]??seconds,seconds)-Math.max(0,n)),0)
+  const round=n=>Math.round(n*100)/100
+  const peak=peaks.at(-1)
+  return {fps:source.videoFrames>0 && source.videoDurationMs>0?round(source.videoFrames*1000/source.videoDurationMs):null,
+    lufs:peak>0 && loudness.at(-1)>-70?round(loudness.at(-1)):null,
+    peakDb:peak>0?round(20*Math.log10(peak)):null,cuts:cuts.length,silenceSec:round(Math.min(seconds,silence))}
 }
 
 export async function extractAudio64k(inputPath,outputPath,opts={}) {
@@ -320,6 +345,7 @@ export function createMediaProcessingHandler({ db,storage,workRoot,...options })
         objectVersionId:objectVersion(input.objectVersionId) })
       await checkpoint()
       const converted = await monitoredEncode(source,proxy,original,opts)
+      const craft=options.dossierFrames ? await readMeasurements(original,workDir) : undefined
       const proxyId = await upload('proxy_720p',proxy,converted,proxyRecipe)
       await checkpoint()
       const times = options.dossierFrames ? [0,1,2,3].map(n => n*converted.durationMs/4000) : [0,converted.durationMs/2000]
@@ -337,7 +363,7 @@ export function createMediaProcessingHandler({ db,storage,workRoot,...options })
         const now = Date.now()
         for (const asset of assets) insertAsset(db,job,input,asset,now)
         audit(db,{ tenantId:job.tenant_id,personId:job.person_id },'media.verified',job.worker_job_id,
-          JSON.stringify({ result:{ sourceAssetId:sourceId,proxyAssetId:proxyId,
+          JSON.stringify({ result:{ sourceAssetId:sourceId,proxyAssetId:proxyId,craft,
             frames:assets.filter(a => a.kind==='keyframe').map(a => ({ id:a.id,timeSec:a.info.timestampSec })) } }),now)
       }
     } finally { await rm(workDir,{ recursive:true,force:true,maxRetries:3 }) }

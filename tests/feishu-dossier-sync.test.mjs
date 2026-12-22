@@ -10,6 +10,20 @@ import { rasterizeSvgToPng, DossierRenderError } from '../server/feishu/rasteriz
 import { createFeishuOpenApiClient, createLarkCliFeishuClient } from '../server/feishu/feishu-client.mjs'
 import { textContent } from '../server/feishu/block-builder.mjs'
 import { verifyLive } from '../scripts/verify-feishu-v2-live.mjs'
+import { protectedPages, ProtectedResourceError } from '../server/feishu/kb-targets.mjs'
+
+test('测试片号或正文含受保护编号时，在建飞书空页之前拦截', async t => {
+  const {db,client,sync,dossier}=dossierContext(t)
+  const protectedId=protectedPages[0][0]
+  const videoId='TEST-'+protectedId
+  db.prepare("INSERT INTO videos VALUES(?,?,'project','line','account',1,0)").run(dossier.tenantId,videoId)
+  for (const revision of [{...dossier,videoId},{...dossier,manuscript:'引用 '+protectedId}]) {
+    await assert.rejects(sync({dossier:revision}),ProtectedResourceError)
+    assert.equal(client.nodes.length,0)
+    assert.equal(client.writes.length,0)
+    assert.equal(db.prepare('SELECT count(*) n FROM external_operations').get().n,0)
+  }
+})
 
 test('20 锚点、8 张满宽表、双四宫格、5 图、6 章与稳定内容哈希', t => {
   const { dossier } = dossierContext(t)

@@ -1,10 +1,12 @@
 # 鑫世界新媒体工作台 v2
 
-方案 D 下，Batch 1A 提供独立 SQLite、签名换票与撤权，Batch 1C 提供独立飞书写档器和受控验收脚本。Batch 1B 由办公网关另行接入。默认仍为无库骨架，Worker 不自动消费，Cordis 只声明入口。
+[分岗工作台](docs/role-workbench.md) 覆盖导稿、审核、拍摄交接、剪辑、审片、发布与投流复盘。办公网关提供身份，独立 SQLite 保存事实。Cordis 只声明入口。默认无库时不消费任务。云服务和付费调用须另行配置与授权。
 
-Node.js 24，仓库根目录直接执行，无需安装依赖。
+Node.js 24。完整离线验收还需要本机 Chromium、FFmpeg、FFprobe。生产存储使用锁文件指定的可选 SDK。
 
 ```sh
+npm ci --prefix frontend
+npm run build:frontend
 npm run check
 npm test
 npm run start:api
@@ -19,4 +21,4 @@ API 默认监听 127.0.0.1 的 3460 端口。配置 MEDIA_DB_PATH 后先按架�
 - [单片档案与外发约束](docs/dossier-v2-contract.md)
 - [36 项测试去向及基线](docs/migration-inventory.md)
 
-旧前端归档在附注标签 `frontend-2026-12-18`。本机被忽略的构建物不参与运行。
+当前 `/media` 从 `frontend-2026-12-18` 的原组件和样式构建。运行与验收细节见[原版工作台接入说明](docs/restored-workbench.md)。

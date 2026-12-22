@@ -1,0 +1,208 @@
+.card-content .post-flow {
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.post-flow .drive {
+  padding: 10px 14px;
+}
+.post-flow .drive small {
+  display: none;
+}
+.post-heading b {
+  font-size: 14px;
+}
+.post-heading b:has(svg),
+.post-detected > small {
+  color: #08785f;
+}
+.post-destinations {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  min-width: 0;
+}
+.post-item {
+  padding: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  min-width: 0;
+}
+.post-item + .post-item {
+  border-top: 1px solid var(--line);
+}
+.post-dest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.post-ident {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.post-ident > .row {
+  gap: 7px;
+}
+.post-ident .badge {
+  font-size: 13px;
+}
+.post-ident .row b {
+  font-size: 14px;
+  min-width: 0;
+}
+.post-ident .row b:before {
+  content: '';
+  display: inline-block;
+  height: 12px;
+  width: 1px;
+  background: var(--line);
+  margin-right: 8px;
+  vertical-align: -1px;
+}
+.post-note,
+.targets .post-mini small {
+  color: #985810;
+}
+.post-dest > a {
+  flex: none;
+}
+.post-flow .post-jump {
+  padding: 8px 12px;
+  white-space: nowrap;
+  min-width: 128px;
+}
+.post-flow .post-wx {
+  color: #067455;
+  background: #eaf8f2;
+  border-color: #c4e9d9;
+}
+.post-flow .post-wx:hover {
+  background: #d9f4e7;
+  border-color: #8ad5b5;
+}
+.post-flow .post-dy {
+  color: #222f44;
+  background: #f2f4f8;
+  border-color: #dce1eb;
+}
+.post-flow .post-dy:hover {
+  background: #e8edf5;
+  border-color: #c5cddb;
+}
+.post-input {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.post-input .btn {
+  flex: none;
+  padding: 6px 12px;
+}
+.post-flow .post-input input:not([type='checkbox']) {
+  font-size: 13px;
+}
+.post-wait .link3,
+.post-detected summary {
+  font-size: 12px;
+}
+.post-wait .link3:last-child {
+  color: var(--muted);
+}
+.post-record {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+}
+.post-record p {
+  font-size: 13px;
+  margin-bottom: 3px;
+  white-space: pre-wrap;
+}
+.post-detected details[open] {
+  width: 100%;
+}
+.post-detected input {
+  margin-top: 6px;
+}
+@media (max-width: 540px) {
+  .card-content .post-flow {
+    gap: 10px;
+  }
+  .post-item {
+    padding: 13px 11px;
+    gap: 10px;
+  }
+  .post-dest {
+    gap: 6px;
+  }
+  .post-ident > .row {
+    gap: 5px;
+  }
+  .post-ident .row b {
+    font-size: 13px;
+  }
+  .post-ident .badge {
+    font-size: 12px;
+  }
+  .post-flow .post-jump {
+    padding: 7px 9px;
+    min-width: 111px;
+    gap: 4px;
+  }
+  .post-input {
+    gap: 6px;
+  }
+  .post-input .btn {
+    padding: 7px 9px;
+  }
+  .post-flow .drive {
+    padding: 9px 11px;
+  }
+}
+@media (max-width: 359px) {
+  .post-item {
+    padding: 12px 9px;
+  }
+  .post-input .btn svg,
+  .post-ident .row b:before {
+    display: none;
+  }
+  .post-flow .post-jump {
+    font-size: 12px;
+    padding: 6px;
+    min-width: 98px;
+  }
+  .post-ident > .row {
+    gap: 4px;
+  }
+  .post-heading small {
+    font-size: 11px;
+  }
+}
+
+.post-record,
+.post-item label,
+.post-ident b,
+.post-ident small,
+.post-ident .row {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.post-record .stack {
+  margin-top: 5px;
+}
+.post-record .post-input input {
+  min-width: 0;
+}
+@media (max-width: 360px) {
+  .post-record .post-input {
+    flex-wrap: wrap;
+  }
+  .post-record .btn {
+    width: 100%;
+  }
+}

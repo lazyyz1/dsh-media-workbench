@@ -5,12 +5,14 @@ import { initialSchema } from './migrations/001_init.mjs'
 import { dossierIdentitySchema,registerProtectedPages } from './migrations/002_dossier_identity.mjs'
 import { productionPipelineSchema } from './migrations/003_production_pipeline.mjs'
 import { crewDisplayLabelsSchema } from './migrations/004_crew_display_labels.mjs'
+import { workbenchExtensionsSchema, applyWorkbenchExtensions } from './migrations/005_workbench_extensions.mjs'
 
 const migrations = [
   { sql: initialSchema },
   { sql: dossierIdentitySchema, seed: registerProtectedPages },
   { sql: productionPipelineSchema },
   { sql: crewDisplayLabelsSchema },
+  { sql: workbenchExtensionsSchema, apply: applyWorkbenchExtensions },
 ]
 export const LATEST_SCHEMA_VERSION = migrations.length
 
@@ -46,7 +48,8 @@ export function migrateDatabase(db) {
       const version = currentVersion(db)
       verify(db,version)
       if (version === LATEST_SCHEMA_VERSION) return true
-      db.exec(migrations[version].sql)
+      if (migrations[version].apply) migrations[version].apply(db)
+      else db.exec(migrations[version].sql)
       migrations[version].seed?.(db)
       db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(version+1, Date.now())
       verify(db,version+1)

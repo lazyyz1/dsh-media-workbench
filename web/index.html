@@ -7,19 +7,24 @@
   <meta name="csrf-token" content="__MEDIA_CSRF_TOKEN__">
   <title>新媒体工作台 · 鑫世界</title>
   <link rel="stylesheet" href="/media/assets/styles.css">
+  <link rel="stylesheet" href="/media/assets/styles/schedule.css">
+  <link rel="stylesheet" href="/media/assets/styles/studio.css">
+  <link rel="stylesheet" href="/media/assets/styles/ads.css">
+  <link rel="stylesheet" href="/media/assets/styles/roles.css">
+  <link rel="stylesheet" href="/media/assets/styles/dossier.css">
   <script type="module" src="/media/assets/app.mjs"></script>
 </head>
 <body>
   <header><div class="bar">
     <a class="brand" href="/media">
       <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
-        <rect width="32" height="32" rx="9" fill="#096454"/>
-        <path d="M8 9h7M8 13v10h6m4-14h6v10m-7 4h7" stroke="white" stroke-width="2.1" fill="none"/>
-        <path d="M14 12l6 4-6 4z" fill="white"/>
-      </svg>鑫世界<span>新媒体工作台</span>
+        <rect width="32" height="32" rx="9" fill="#2256d9"/>
+        <path d="M4 5h8l5 7-4 6zm11 16 4-6 9 12h-9zM4 27l7-9 4 5-3 4zm14-17 3-5h7l-6 9z" fill="white"/>
+      </svg>鑫世界<span>新媒体</span>
     </a>
     <nav aria-label="工作区"></nav>
-    <button id="refresh" type="button">刷新数据</button>
+    <div class="account"><span id="subject"></span>
+    <button id="refresh" type="button" aria-label="刷新数据" title="刷新数据"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2 7M20 4v7h-7"/></svg></button></div>
   </div></header>
   <div class="shell">
     <div id="notice" role="status" aria-live="polite">正在验证办公会话…</div>

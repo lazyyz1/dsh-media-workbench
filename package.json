@@ -20,7 +20,8 @@
     "migrate": "node server/db/migrate.mjs",
     "test": "node --test \"tests/**/*.test.mjs\"",
     "start:api": "node server/api.mjs",
-    "start:worker": "node worker/index.mjs"
+    "start:worker": "node worker/index.mjs",
+    "build:frontend": "node frontend/build.mjs"
   },
   "optionalDependencies": {
     "cos-nodejs-sdk-v5": "3.0.0"

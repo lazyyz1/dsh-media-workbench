@@ -1,5 +1,6 @@
 import { identifier } from '../../shared/contracts/office-identity-v1.mjs'
 import { assertWritable, ProtectedResourceError } from '../feishu/kb-targets.mjs'
+import { intake,lastRevision,reservedRawVersion } from '../services/production-state.mjs'
 
 const empty = () => ({ domainRoles:[], canViewFunds:false, allowedActions:[] })
 const versions = actor => [actor.tenantId,actor.personId,actor.employmentEpoch,actor.grantVersion,actor.authzVersion]
@@ -67,23 +68,30 @@ export function reviewMandate(db, actor, video, card, cut, roles, now) {
 function productionActions(db, actor, video, card, handoff, cut, roles, now) {
   const id = actor.personId
   const actions = []
+  const binding=cut && reservedRawVersion(db,actor.tenantId,card.video_id,cut.cut_version_id)
   if (roles.includes('shooter') && card.assigned_shooter_id === id && card.assigned_editor_id
       && (!handoff || handoff.shooter_person_id === id)) {
     actions.push(handoff ? 'handoff.repair' : 'handoff.submit')
   }
   if (roles.includes('editor') && card.assigned_editor_id === id && handoff?.assigned_editor_id === id
       && card.assigned_shooter_id === handoff.shooter_person_id) {
+    if ((handoff.status==='submitted' || handoff.status==='accepted' && handoff.accepted_by_editor_id===id) &&
+        (!cut?.source_asset_id || binding!=null && binding<handoff.raw_version)) actions.push('handoff.reject')
     if (handoff.status === 'submitted') actions.push('handoff.accept')
     if (handoff.status === 'accepted' && handoff.accepted_by_editor_id === id) {
       actions.push('cut.upload')
       if (!roles.some(role=>['admin','ops','boss'].includes(role))) actions.push('handoff.access')
-      if (cut?.editor_person_id === id && ['uploaded','processing','ready_for_review','changes_requested'].includes(cut.status))
+      if (cut?.editor_person_id === id && ['uploaded','processing','ready_for_review'].includes(cut.status))
         actions.push('transcript.upload')
     }
   }
-  if (cut?.stage === 'fine_cut' && cut.status === 'ready_for_review' &&
+  const current=handoff?.status==='accepted' && binding===handoff.raw_version
+  if (current && cut?.stage==='rough_cut' && cut.status==='uploaded' && cut.source_asset_id &&
+      reviewMandate(db,actor,video,card,cut,roles,now)!==undefined) actions.push('review.note','review.seen')
+  if (cut?.stage === 'fine_cut' && cut.status === 'ready_for_review' && (!cut.source_asset_id || current) &&
       reviewMandate(db,actor,video,card,cut,roles,now) !== undefined) {
     actions.push('review.note')
+    if (current) actions.push('review.return')
     if (!db.prepare(`SELECT 1 FROM review_notes WHERE tenant_id=? AND cut_version_id=?
       AND severity='must_fix' AND status='open'`).get(actor.tenantId,cut.cut_version_id)) actions.push('review.approve')
   }
@@ -191,13 +199,28 @@ export function objectPolicy(db, actor, target) {
   }
   if (card && active) {
     if (primary) {
-      allowedActions.push(...productionActions(db,actor,video,card,handoff,cut,domainRoles,now))
-      if (manager) allowedActions.push('brief.preview','brief.export','schedule.write','manuscript.write',
-        'policy.write','remake.submit','remake.spawn','publish.create')
+      const {manuscriptRequired}=intake(db,...key)
+      const revision=lastRevision(db,...key)
+      const ready=!manuscriptRequired || revision?.reviewStatus==='approved'
+      if (ready) {
+        allowedActions.push(...productionActions(db,actor,video,card,handoff,cut,domainRoles,now))
+        if (manager) allowedActions.push('schedule.write')
+      }
+      // Required scripts are immutable after the first handoff, including
+      // during a repair. Changing one beforehand closes the gate immediately.
+      if (!manuscriptRequired || !handoff) {
+        if (manager) allowedActions.push('manuscript.write')
+        if (revision?.reviewStatus==='submitted' && (manager ||
+          domainRoles.includes('acting_reviewer') && card.assigned_reviewer_id===actor.personId))
+          allowedActions.push('manuscript.review')
+      }
+      if (!handoff && !cut && grants.some(g=>g.video_id===null && ['boss','ops'].includes(g.role)))
+        allowedActions.push('crew.write')
+      if (manager) allowedActions.push('brief.preview','brief.export','policy.write','remake.submit','remake.spawn','publish.create')
       if (domainRoles.includes('boss')) allowedActions.push('remake.approve')
       if (cut?.stage==='fine_cut' && (manager || domainRoles.includes('acting_reviewer')
           && actor.personId===(cut.designated_reviewer_id ?? card.assigned_reviewer_id))) {
-        if (cut.status==='ready_for_review') allowedActions.push('delegation.write')
+        if (allowedActions.includes('review.note')) allowedActions.push('delegation.write')
         if (cut.status==='approved') allowedActions.push('approval.revoke')
       }
       if (domainRoles.includes('boss')) allowedActions.push('brief.approve')

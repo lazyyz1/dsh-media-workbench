@@ -50,7 +50,7 @@ export function spawn(ctx,{ remakeId },b) {
     WHERE tenant_id=? AND remake_id=? AND status='approved' AND child_video_id IS NULL`)
     .run(videoId,ctx.now,ctx.tenant,remakeId).changes===1)
   const revision = addRevision(ctx,videoId,ctx.manuscript,remakeId)
-  return receipt(remakeId,{ videoId,remakeId,version:1,...revision })
+  return receipt(remakeId,{ videoId,remakeId,version:1,manuscriptRequired:true,...revision })
 }
 
 function latestManuscript(ctx,id) {

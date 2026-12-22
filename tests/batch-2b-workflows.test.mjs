@@ -97,7 +97,7 @@ test('会话、来源、CSRF、幂等键、JSON 结构与字节上限严格校�
     await request('ops','/videos',base,'POST',status,undefined,override)
   for (const data of [{ ...base,role:'boss' },{ ...base,status:'approved' },[],null,'{', '{"version":1,"version":2}'])
     await request('ops','/videos',data,'POST',400)
-  await request('ops','/videos',{ ...base,topicTitle:'a'.repeat(65537) },'POST',413)
+  await request('ops','/videos',{ ...base,topicTitle:'a'.repeat(262145) },'POST',413)
 })
 
 test('排期仅负责人、左闭右开、版本冲突和空排期', async t => {
@@ -490,6 +490,13 @@ test('单变量二创需先审批，只能派生一次，子片和初始稿追�
   const { revisions } = await request('edit2','/videos/'+videoId+'/manuscripts',null,'GET')
   assert.equal(revisions[0].sourceRemakeId,remakeId)
   assert.equal(revisions[0].reviewStatus,'submitted')
+  const child='/videos/'+videoId
+  const before=await request('shoot2','/workbench'+child+'/detail',null,'GET')
+  assert.equal(before.manuscriptRequired,true)
+  assert.ok(!before.allowedActions.includes('handoff.submit'))
+  await request('boss',child+'/manuscripts/1/review',{version:1,decision:'approved'})
+  const after=await request('shoot2','/workbench'+child+'/detail',null,'GET')
+  assert.ok(after.allowedActions.includes('handoff.submit'))
 })
 
 async function preview(t) {

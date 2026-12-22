@@ -16,8 +16,12 @@ export function createPlayer(video,api,{videoId,cutVersionId},report=()=>{}) {
       grant = next
       restore = state
       video.src = '/media/api/v1/playback/'+next.handle
-      timer = setTimeout(()=>renew().catch(warn),Math.max(1000,next.expiresAt-Date.now()-20000))
-    })().catch(error=>{ if (!closed) throw error }).finally(()=>{ loading = null })
+      timer = setTimeout(()=>renew().catch(report),Math.max(1000,next.expiresAt-Date.now()-20000))
+    })().catch(error=>{
+      if (closed) return
+      close()
+      throw error
+    }).finally(()=>{ loading = null })
     return loading
   }
   function ready() {
@@ -34,14 +38,15 @@ export function createPlayer(video,api,{videoId,cutVersionId},report=()=>{}) {
   }
   function onError() {
     if (closed) return
-    if (++errors>2) { clearTimeout(timer); return report(Error('回放失败，请刷新并重新选择版本。')) }
-    renew().catch(warn)
+    if (++errors>2) { close(); return report(Error('回放失败，请刷新并重新选择版本。')) }
+    renew().catch(report)
   }
   const playing = ()=>{ errors = 0 }
   video.addEventListener('loadedmetadata',ready)
   video.addEventListener('playing',playing)
   video.addEventListener('error',onError)
-  return {renew,timecode:()=>Math.round(video.currentTime*1000),close() {
+  function close() {
+    if (closed) return
     closed = true
     clearTimeout(timer)
     video.removeEventListener('error',onError)
@@ -50,5 +55,6 @@ export function createPlayer(video,api,{videoId,cutVersionId},report=()=>{}) {
     video.pause()
     video.removeAttribute('src')
     video.load()
-  }}
+  }
+  return {renew,timecode:()=>Math.round(video.currentTime*1000),close}
 }

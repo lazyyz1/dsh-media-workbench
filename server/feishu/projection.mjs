@@ -1,6 +1,7 @@
 import { FULL, SAFE, businessDay, validId } from './kb-targets.mjs'
 import { calculateMetrics } from '../../shared/metrics/calculator.mjs'
 import { buildExternalWritingBrief, validateAiAnalysisOutput } from '../../shared/contracts/dossier-v2.mjs'
+import { validateCampaignReviewOutput } from '../../shared/contracts/review-evidence-v1.mjs'
 
 export const display = (n, suffix = '') => n == null ? '待核' : String(n) + suffix
 export const money = n => n == null ? '待核' : '¥' + Math.floor(n / 100) + '.' + String(n % 100).padStart(2,'0')
@@ -14,7 +15,7 @@ export function policyOf({ projectionPolicy,visibilityTier } = {}) {
 }
 
 const sensitive = /@|(?:https?|ftp|file|javascript|data):|www|[a-z0-9-]+\.[a-z]{2,}(?:\b|\/)|\/\/|提取码|取件码|访问码|密码|口令|秘钥|密钥|令牌|pass(?:code|word)|pwd|accesscode|token|secret|apikey|bearer|微信号|微信[:=][a-z0-9]|(?:wx|vx)[:=][a-z0-9]|企微号|加微[信:]?[a-z0-9_]|wechat|weixin|手机号?|电话|联系我|客户(?:姓名|资料|原话)|wxid|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)0[1-9]\d{8,10}(?!\d)/i
-const amount = /[¥$€£]|金额|预算|单价|消耗|空耗|花费|成本|现金|微信豆|人民币|费用|cpm|spend|costper|[0-9零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億]+(?:元|圆|块|角|毛|分錢|分钱)/i
+const amount = /[¥$€£]|金额|预算|单价|消耗|空耗|花费|成本|现金|微信豆|人民币|费用|支出|回款|营收|cpm|spend|costper|[0-9零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億]+(?:元|圆|块|角|毛|分錢|分钱)|[0-9]+分(?!钟)/i
 export function cleanText(value,financial = false,secrets = [],limit = 1500) {
   if (typeof value !== 'string') return null
   const text = value.normalize('NFC').replace(/[\p{Cf}\p{Cc}]/gu,' ').trim()
@@ -89,7 +90,7 @@ export function projectDossier(dossier, projectionPolicy = FULL, approvedOrigins
   }
   const fields = mode === 'organic' ? ['completions','retained']
     : ['paidPlays','clickPeople','clickCount','addPeople','addCount','totalLeads','impressions']
-  fields.push('totalPlays','organicPlays','shares')
+  fields.push('totalPlays','organicPlays','naturalOrganicPlays','shares')
   if (financial) fields.push('spendFen','idleSpendFen','budgetFen','cashFen','beansFen','beansCount')
   const m = Object.fromEntries(fields.map(k => [k, mixed ? null : count(source[k])]))
   m.completionPct = mixed ? null : number(source.completionPct)
@@ -103,6 +104,9 @@ export function projectDossier(dossier, projectionPolicy = FULL, approvedOrigins
     if (financial) Object.assign(m, r)
   }
   if (analysis) validateAiAnalysisOutput(analysis, dossier.evidenceIds ?? [])
+  if (financial && dossier.campaignReview) {
+    validateCampaignReviewOutput(dossier.campaignReview, [...(dossier.evidenceIds ?? []), ...(dossier.campaignEvidenceIds ?? [])])
+  }
   const verdict = safe(analysis?.verdict?.text ?? dossier.verdict)
   const craft = dossier.craft ?? {}
   const checks = [['时长', 'durationSec',' s'],['帧率','fps',' fps'],['综合响度','lufs',' LUFS'],

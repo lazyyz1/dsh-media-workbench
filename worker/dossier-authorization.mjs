@@ -5,7 +5,7 @@ import { objectPolicy } from '../server/auth/object-policy.mjs'
 import { deny } from '../server/auth/office-verifier.mjs'
 
 // Inject this guard into the sync engine. Starting a Worker never claims a job.
-export function createDossierJobGuard({ db, tenantId, jobId, config, authorityClient = createAuthorityClient(config ?? loadConfig(), 'media-worker'), assertAcl }) {
+export function createDossierJobGuard({ db, tenantId, jobId, config, authorityClient = createAuthorityClient(config ?? loadConfig(), 'media-worker'), assertAcl, isolation }) {
   function local({ actor, videoId, version, dossierKind, projectionPolicy, binding, target, action }) {
     const job = db.prepare(`SELECT j.person_id personId,j.employment_epoch employmentEpoch,
       j.grant_version grantVersion,j.authz_version authzVersion,p.plugin_roles access
@@ -16,7 +16,7 @@ export function createDossierJobGuard({ db, tenantId, jobId, config, authorityCl
       || !JSON.parse(job.access).includes('member') || target.tenantId !== tenantId || dossierKind !== 'canonical')
       deny(403,'JOB_FORBIDDEN')
     try {
-      validateTarget(db,target,videoId,projectionPolicy)
+      validateTarget(db,target,videoId,projectionPolicy,isolation)
       if (binding) {
         assertWritable(db,binding.node_token,binding.document_id)
         if (binding.tenant_id !== tenantId || binding.video_id !== videoId || binding.dossier_kind !== dossierKind

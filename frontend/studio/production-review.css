@@ -1,0 +1,38 @@
+.rv-picture .review-region,.review-pins{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+.rv-picture .review-region.drawing{pointer-events:auto;cursor:crosshair;touch-action:none}
+.review-region>*{stroke:#ffda52;stroke-width:3px;fill:#ffda5230}
+.rv-picture .region-switch{position:absolute;z-index:4}
+.review-pins circle{pointer-events:auto;cursor:pointer;stroke:#323d50;stroke-width:1px;fill:#ffd466}
+.review-pins circle.resolved{fill:#77dec2}
+.review-pins g{pointer-events:auto;cursor:pointer}
+.review-pins text{pointer-events:none;font-size:11px;fill:#182c46}
+.review-pins g:focus circle{stroke:#fff;stroke-width:3px}
+.review-picks{display:grid;gap:4px;max-height:88px;overflow:auto}
+.review-picks button{border-radius:5px;color:white;background:#344768;padding:5px}
+.pin-warning{color:#ffcb74}
+.rv-label select{max-width:88px;font-size:12px;padding:3px 8px;min-height:28px}
+.crew-receive .delivery{overflow-wrap:anywhere;display:flex;flex-direction:column;gap:8px}
+.crew-receive [data-action=reveal]{color:#2256d9;cursor:pointer}
+.rv-panel>label{font-size:13px;padding:0 12px}
+.rv-panel>label textarea{width:100%}
+.rv-panel .rv-accounts{max-height:25vh;overflow:auto}
+.overlay3.production-dialog,.overlay3.production-dialog .scrim{position:fixed;inset:0;z-index:5200}
+.trail pre.manuscript{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.75}
+dialog.batch-handoff{width:min(640px,calc(100vw - 24px));max-width:none;max-height:90dvh;margin:auto;padding:20px;
+ border:1px solid #dae2ed;border-radius:15px;overflow:auto;color:#1b2d48;box-shadow:0 16px 60px #162b4d33}
+.batch-handoff::backdrop{background:#16293f61}
+.batch-handoff .batch-results{max-height:32dvh;overflow:auto;list-style:none;margin:12px 0;padding:0}
+.batch-handoff .batch-results li{padding:6px 9px;border-radius:6px;margin:4px 0;overflow-wrap:anywhere}
+.batch-handoff .good{background:#eaf7f0;color:#106a4d}
+.batch-handoff .bad{background:#fff0eb;color:#aa3126}
+.batch-handoff .row,.batch-handoff .segmented,.batch-handoff .ops-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.batch-handoff button{border:1px solid #c9d6e6;padding:7px 10px;border-radius:8px;background:white;color:#23446e}
+.batch-handoff button.primary,.batch-handoff button[aria-pressed=true]{background:#2457d9;color:white}
+.batch-handoff form label{display:grid;gap:5px;margin-top:12px;min-width:0}
+.batch-handoff form input,.batch-handoff select{width:100%;min-width:0;padding:9px;border:1px solid #cedbeb;border-radius:8px}
+.batch-handoff form label.check{display:flex;align-items:center}
+.batch-handoff form input[type=checkbox]{width:18px}
+.idea-window .topic-staff{padding:14px 22px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+ gap:14px;border-top:1px solid #e3eaf5}
+.idea-window .topic-staff .pair{margin:0;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:720px){.idea-window .topic-staff{grid-template-columns:minmax(0,1fr);padding:12px}}

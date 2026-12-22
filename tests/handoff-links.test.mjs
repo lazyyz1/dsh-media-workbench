@@ -41,3 +41,20 @@ test('拒绝协议混淆、显式端口、异常路径、未知参数、重复�
     url+'?pwd=TEST',url+'?pwd=abcd!','ftp://example.invalid '+url]) assert.throws(()=>parse(text))
   assert.equal(parse('https://example.invalid/test',{offline:true}).passcode,null)
 })
+
+test('单片和同场交接支持百度客户端尾注，保留相同查询码核验并拒绝冲突',()=>{
+  for(const join of ['\n','\r\n',' ','']){
+    for(const ending of ['--来自百度网盘客户端','--来自百度网盘超级会员v5的分享','--来自百度网盘超级会员v8的分享','--来自百度网盘的分享']){
+      const text=['通过网盘分享的文件：TEST-口播.mp4','链接：'+url+'?pwd=A9dX','提取码：A9dX',ending].join(join)
+      assert.deepEqual(parse(text),{cleanUrl:url,passcode:'A9dX'})
+      assert.equal(parseCloudLink(text).passcode,'A9dX')
+      assert.doesNotMatch(redactPasscodeText(text),/A9dX/)
+      assert.throws(()=>parse(text.replace('pwd=A9dX','pwd=AAAA')))
+      assert.throws(()=>parse(text+' 还有其他内容'))
+      assert.throws(()=>parse(text.replace('提取码：A9dX','提取码：A9dXb')))
+    }
+  }
+  for(const tail of ['--来自百度网盘客户端隐藏', '--来自网盘客户端','--来自百度网盘超级会员v0的分享','--来自百度网盘客户端 提取码:XXXX'])
+    assert.throws(()=>parse(url+' 提取码：A9dX'+tail))
+  assert.throws(()=>parse('https://www.alipan.com/s/TEST-clip 提取码：A9dX--来自百度网盘客户端'))
+})

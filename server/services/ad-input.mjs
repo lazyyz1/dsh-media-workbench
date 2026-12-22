@@ -106,16 +106,40 @@ function normalize(row,kind) {
   return { ...source,fingerprint:fingerprint.toLowerCase() }
 }
 
+function validateIntake(value,kind) {
+  shape(value,['mode'],['sourceRef','fileSha256','evidence'])
+  check(['published','historical'].includes(value.mode),'INVALID_REPORT_MODE')
+  if (value.mode==='historical' || value.sourceRef!==undefined)
+    check(typeof value.sourceRef==='string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value.sourceRef) &&
+      !/1[3-9]\d{9}/.test(value.sourceRef),'SOURCE_REQUIRED')
+  if (value.fileSha256!==undefined)
+    check(typeof value.fileSha256==='string' && /^[a-f0-9]{64}$/.test(value.fileSha256),'INVALID_SOURCE_HASH')
+  if (value.evidence!==undefined)
+    check(value.evidence==='local_image' && value.fileSha256 && kind==='manual_verified','INVALID_EVIDENCE')
+  return {mode:value.mode,...value.sourceRef && {sourceRefHash:sha256(value.sourceRef)},
+    ...value.fileSha256 && {fileSha256:value.fileSha256},...value.evidence && {evidence:value.evidence}}
+}
 export function prepareImport(body) {
-  shape(body,['sourceKind'],['rows','csv'])
+  shape(body,['sourceKind'],['rows','csv','intake'])
   const { sourceKind,rows,csv } = body
   check(['haitun_excel','haitun_csv','vlm_screenshot','manual_verified'].includes(sourceKind))
   check((rows===undefined)!==(csv===undefined) && (csv===undefined || sourceKind==='haitun_csv'))
   const input = rows ?? csvRows(csv)
   check(Array.isArray(input) && input.length>0 && input.length<=500)
+  const intake=body.intake===undefined ? null : validateIntake(body.intake,sourceKind)
+  if(intake?.evidence) check(input.length===1,'INVALID_EVIDENCE')
   const plans = new Map()
   return input.map(row => {
     const r = normalize(row,sourceKind)
+    if(intake) {
+      if(sourceKind==='vlm_screenshot') check(r.sourceAssetId,'INVALID_EVIDENCE')
+      if(intake.evidence) check(!r.sourceAssetId && r.videoId,'INVALID_EVIDENCE')
+      if (r.windowKind==='daily') {
+        const start=Date.parse(r.businessDate+'T00:00:00+08:00')
+        check(r.windowStart===start && r.windowEnd===start+86400000,'INVALID_REPORT_DAY')
+      }
+      r.intake=intake
+    }
     const key = JSON.stringify([r.platform,r.accountId,r.planId])
     check(!plans.has(key) || plans.get(key)===r.attributionLevel,'MIXED_ATTRIBUTION')
     plans.set(key,r.attributionLevel)

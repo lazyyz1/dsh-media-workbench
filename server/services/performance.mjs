@@ -1,3 +1,4 @@
+import { intake as creation,lastRevision } from './production-state.mjs'
 import { randomUUID } from 'node:crypto'
 import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
 import { reconcileSnapshots } from '../../shared/metrics/calculator.mjs'
@@ -29,6 +30,26 @@ function mixedScope(ctx,id) {
   allowed(event)
   return JSON.parse(event.status)
 }
+function publication(ctx,videoId,platform,accountId,day) {
+  const task=ctx.db.prepare(`SELECT t.publish_task_id id,t.published_at at,t.platform_post_id platformPostId,
+    (SELECT max(revision_no) FROM publish_receipt_revisions r WHERE r.tenant_id=t.tenant_id AND r.publish_task_id=t.publish_task_id) revisionNo
+    FROM publish_tasks t
+    WHERE t.tenant_id=? AND t.video_id=? AND t.platform=? AND t.account_id=? AND t.status='published'`)
+    .get(ctx.tenant,videoId,platform,accountId)
+  check(day<=new Date(ctx.now+28800000).toISOString().slice(0,10),'INVALID_REPORT_DAY')
+  conflict(task && task.at<=ctx.now && task.at<Date.parse(day+'T00:00:00+08:00')+86400000,'PUBLISHED_RECEIPT_REQUIRED')
+  return task
+}
+const reportKey = id => sha256('report.source/'+id)
+function sourceFor(ctx,id) {
+  const event=ctx.db.prepare(`SELECT status FROM media_audit_events WHERE tenant_id=? AND audit_id=?
+    AND action='report.source' AND object_id=?`).get(ctx.tenant,reportKey(id),id)
+  return event ? JSON.parse(event.status) : null
+}
+function checkManuscript(ctx,id){
+  if(id && creation(ctx.db,ctx.tenant,id).manuscriptRequired)
+    conflict(lastRevision(ctx.db,ctx.tenant,id)?.reviewStatus==='approved','UNREVIEWED_SCRIPT')
+}
 function stage(ctx,r) {
   const { tenant,db,now } = ctx
   const { videoId,platform,accountId,planId,creativeId,attributionLevel,sourceAssetId,sourceKind,
@@ -37,6 +58,18 @@ function stage(ctx,r) {
   const scope = mixed ? { scope:'project',platform,accountId,projectId,businessLine }
     : accountTarget(ctx,videoId,platform,accountId)
   permit(ctx,scope,'funds.write')
+  checkManuscript(ctx,videoId)
+  // Legacy feed rows have no intake metadata. Never label them receipt-verified.
+  const intake=r.intake && {...r.intake}
+  if (intake && !mixed && intake.mode==='published') {
+    const pub=publication(ctx,videoId,platform,accountId,businessDate)
+    if (intake.platformPostId && pub.platformPostId && intake.platformPostId!==pub.platformPostId)
+      conflict(false,'PUBLISHED_RECEIPT_REQUIRED')
+    intake.publishTaskId=pub.id
+    intake.receiptRevisionNo=pub.revisionNo??null
+    intake.receiptPostId=pub.platformPostId??null
+  }
+  if (intake) check(businessDate<=new Date(now+28800000).toISOString().slice(0,10),'INVALID_REPORT_DAY')
   if (sourceAssetId) {
     const kind = sourceKind==='vlm_screenshot' ? 'ad_screenshot' : 'ad_spreadsheet'
     check(db.prepare(`SELECT 1 FROM media_assets WHERE tenant_id=? AND video_id=? AND asset_id=?
@@ -58,6 +91,8 @@ function stage(ctx,r) {
       windowKind,windowStart,windowEnd,businessDate,...activity.map(k => r.metrics[k]),now)
   if (mixed) db.prepare('INSERT INTO media_audit_events VALUES(?,?,?,?,?,?,?)')
     .run(tenant,ctx.person,scopeId(id),'funds.scope',id,JSON.stringify(scope),now)
+  if (intake) db.prepare('INSERT INTO media_audit_events VALUES(?,?,?,?,?,?,?)')
+    .run(tenant,ctx.person,reportKey(id),'report.source',id,JSON.stringify(intake),now)
   if (r.funded) db.prepare(`INSERT INTO financial_metrics(tenant_id,metric_id,snapshot_id,video_id,platform,account_id,
     plan_id,business_date,ledger_scope,attribution_level,direction,${columns(funds)},staging_status,created_at)
     VALUES(?,?,?,?,?,?,?,?,'ad_plan',?,?,${placeholders(funds)},'candidate',?)`)
@@ -80,6 +115,17 @@ function financial(ctx,snapshot) {
 }
 
 function reconcile(ctx,row,scope,money) {
+  // Prevent two different creatives under the same plan/day from both confirming
+  // as separate exact_video daily debits and colliding on the 06 ad_plan ledger key.
+  if (row.window_kind==='daily' && row.attribution_level==='exact_video' && money?.direction==='debit') {
+    const sameDayPlan = ctx.db.prepare(`SELECT p.snapshot_id FROM performance_snapshots p
+      JOIN financial_metrics m USING(tenant_id,snapshot_id)
+      WHERE p.tenant_id=? AND p.platform=? AND p.account_id=? AND p.plan_id=? AND p.business_date=?
+        AND p.window_kind='daily' AND p.attribution_level='exact_video' AND p.staging_status='confirmed'
+        AND m.direction='debit' AND p.snapshot_id<>? LIMIT 1`)
+      .get(ctx.tenant,row.platform,row.account_id,row.plan_id,row.business_date,row.snapshot_id)
+    if (sameDayPlan) return false
+  }
   const prior = ctx.db.prepare(`SELECT * FROM performance_snapshots WHERE tenant_id=? AND platform=? AND account_id=?
     AND plan_id=? AND creative_id IS ? AND staging_status='confirmed' ORDER BY window_end`)
     .all(ctx.tenant,row.platform,row.account_id,row.plan_id,row.creative_id)
@@ -121,6 +167,20 @@ function decide(ctx,{ snapshotId },b,confirm) {
   allowed(scope.accountId===row.account_id && (!scope.platform || scope.platform===row.platform))
   permit(ctx,scope,'funds.confirm')
   conflict(row.staging_status==='candidate','ALREADY_DECIDED')
+  if(confirm)checkManuscript(ctx,row.video_id)
+  const intake=sourceFor(ctx,snapshotId)
+  if (confirm && row.video_id && intake?.mode==='published') {
+    const pub=publication(ctx,row.video_id,row.platform,row.account_id,row.business_date)
+    conflict(pub.id===intake.publishTaskId &&
+      (intake.receiptRevisionNo==null || pub.revisionNo===intake.receiptRevisionNo) &&
+      (!intake.receiptPostId || pub.platformPostId===intake.receiptPostId) &&
+      (!intake.platformPostId || !pub.platformPostId || pub.platformPostId===intake.platformPostId),
+      'PUBLISHED_RECEIPT_REQUIRED')
+  }
+  if (confirm && intake && row.source_asset_id)
+    conflict(db.prepare(`SELECT 1 FROM media_assets WHERE tenant_id=? AND video_id=? AND asset_id=?
+      AND lifecycle_status='verified' AND asset_kind=?`).get(tenant,row.video_id,row.source_asset_id,
+        row.source_kind==='vlm_screenshot'?'ad_screenshot':'ad_spreadsheet'),'INVALID_EVIDENCE')
   const money = financial(ctx,row)
   const delta = confirm ? reconcile(ctx,row,scope,money) : null
   const status = !confirm ? 'rejected' : delta===false ? 'conflict_halted' : 'confirmed'
@@ -142,9 +202,9 @@ export function candidates(ctx) {
   const { db,tenant,actor } = ctx
   allowed(objectPolicy(db,actor,{scope:'center'}).canViewFunds)
   const rows = db.prepare(`SELECT p.* FROM performance_snapshots p JOIN media_platform_accounts a
-    USING(tenant_id,account_id,platform) WHERE tenant_id=? AND staging_status IN ('candidate','conflict_halted','confirmed')
+    USING(tenant_id,account_id,platform) WHERE tenant_id=? AND staging_status IN ('candidate','conflict_halted','confirmed','rejected')
     ORDER BY p.created_at DESC,p.rowid DESC`).all(tenant)
-  const snapshots = []
+  const snapshots = [],rejectedDates = []
   for (const row of rows) {
     let target
     if (row.video_id===null) {
@@ -158,14 +218,19 @@ export function candidates(ctx) {
     } else target = accountTarget(ctx,row.video_id,row.platform,row.account_id)
     const policy = objectPolicy(db,actor,target)
     if (!policy.canViewFunds) continue
+    if (row.staging_status==='rejected') {
+      rejectedDates.push(row.business_date)
+      continue
+    }
     const money = financial(ctx,row)
     snapshots.push({ ...project(row,[...identity,...activity,'sourceKind','sourceAssetId']),
+      intake:sourceFor(ctx,row.snapshot_id),confirmedAt:row.confirmed_at,
       projectId:policy.projectId ?? target.projectId,businessLine:policy.businessLine ?? target.businessLine,
       financial:money ? { ...project(money,funds),direction:money.direction,metricId:money.metric_id } : null,
       allowedActions:row.staging_status==='candidate' && policy.allowedActions.includes('funds.confirm') ?
         ['funds.confirm','funds.reject'] : [] })
   }
-  return {snapshots}
+  return {snapshots,...rejectedDates.length && {rejectedDates}}
 }
 
 export function performance(ctx,{ videoId }) {
@@ -222,4 +287,110 @@ export function sales(ctx,params,b) {
   db.prepare('INSERT INTO sales_quality_summaries VALUES(?,?,?,?,?,?,?,?,?,?,?)')
     .run(tenant,summaryId,link.video_id,b.shortLinkId,day,...values,hash,ctx.now)
   return receipt(summaryId,{ summaryId,videoId:link.video_id })
+}
+
+// Natural traffic belongs to a published film/account/day, never to an ad
+// plan. Store append-only submit/decision receipts in the media service. No
+// financial counters or source text are copied into these receipts.
+const counts=['organicPlays','play3sCount','playCompleteCount']
+function sourceDigest(reference){
+  check(typeof reference==='string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{2,79}$/.test(reference) &&
+    !/1[3-9]\d{9}/.test(reference),'SOURCE_REQUIRED')
+  return sha256(reference)
+}
+function canRead(ctx,videoId,platform,accountId) {
+  const target=accountTarget(ctx,videoId,platform,accountId)
+  return objectPolicy(ctx.db,ctx.actor,target).canViewFunds
+}
+function naturalRows(ctx,videoId) {
+  const receipts=ctx.db.prepare("SELECT action,status FROM media_audit_events WHERE tenant_id=? "+
+    "AND action IN ('organic.submit','organic.decide') AND json_valid(status) "+
+    "AND json_extract(status,'$.result.videoId')=? ORDER BY rowid DESC").all(ctx.tenant,videoId)
+  const decisions=new Map(),rows=[]
+  for (const event of receipts) {
+    const item=JSON.parse(event.status).result
+    if (event.action==='organic.decide') decisions.set(item.reportId,item.stagingStatus)
+    else if (canRead(ctx,videoId,item.platform,item.accountId)) {
+      rows.push({...item,stagingStatus:decisions.get(item.reportId) ?? 'candidate'})
+    }
+  }
+  return rows
+}
+
+export function organicReports(ctx,videoId) {
+  const policy=objectPolicy(ctx.db,ctx.actor,{videoId,tenantId:ctx.tenant})
+  if (!policy.canViewFunds) return []
+  return naturalRows(ctx,videoId).filter(r=>r.stagingStatus==='confirmed')
+}
+
+export function submitOrganic(ctx,{videoId},body) {
+  shape(body,['platform','accountId','businessDate','sourceRef',...counts])
+  const {platform,accountId,sourceRef}=body
+  const businessDate=date(body.businessDate)
+  permit(ctx,{videoId},'funds.read')
+  permit(ctx,accountTarget(ctx,videoId,platform,accountId),'funds.write')
+  const publishTaskId=publication(ctx,videoId,platform,accountId,businessDate).id
+  const sourceRefHash=sourceDigest(sourceRef)
+  const reportId=randomUUID()
+  const data={videoId,reportId,platform,accountId,businessDate,publishTaskId,sourceRefHash,stagingStatus:'candidate'}
+  for (const key of counts) data[key]=body[key]===null ? null : integer(body[key])
+  check(data.organicPlays!==null,'ORGANIC_PLAYS_REQUIRED')
+  for(const k of counts.slice(1)) check(data[k]===null || data[k]<=data.organicPlays,'INVALID_METRIC')
+  conflict(!naturalRows(ctx,videoId).some(r=>r.accountId===accountId && r.businessDate===businessDate &&
+    r.stagingStatus!=='rejected'),'DUPLICATE_ORGANIC_DAY')
+  return receipt(reportId,data)
+}
+
+export function decideOrganic(ctx,{videoId,reportId,decision},body) {
+  shape(body,[])
+  ids(reportId)
+  check(['confirm','reject'].includes(decision))
+  permit(ctx,{videoId},'funds.read')
+  const row=found(naturalRows(ctx,videoId).find(r=>r.reportId===reportId))
+  permit(ctx,accountTarget(ctx,videoId,row.platform,row.accountId),'funds.confirm')
+  conflict(row.stagingStatus==='candidate','ALREADY_DECIDED')
+  if (decision==='confirm')
+    conflict(publication(ctx,videoId,row.platform,row.accountId,row.businessDate).id===row.publishTaskId,'PUBLISHED_RECEIPT_REQUIRED')
+  return receipt(reportId,{videoId,reportId,stagingStatus:decision==='confirm'?'confirmed':'rejected'})
+}
+
+export function salesReports(ctx,{videoId},body) {
+  shape(body,['rows'])
+  check(Array.isArray(body.rows) && body.rows.length>0 && body.rows.length<=30)
+  permit(ctx,{videoId},'funds.read')
+  const counts=['platformAdds','netNewLeads','validConsults','closedDeals']
+  const summaries=body.rows.map(row=>{
+    shape(row,['trackingCode','sourceRef','businessDate',...counts])
+    check(typeof row.trackingCode==='string' && /^[A-Za-z0-9_-]{1,80}$/.test(row.trackingCode)
+      && !/1[3-9]\d{9}/.test(row.trackingCode))
+    const link=found(ctx.db.prepare('SELECT short_link_id id,platform,account_id accountId FROM short_links '+
+      'WHERE tenant_id=? AND video_id=? AND tracking_code=?').get(ctx.tenant,videoId,row.trackingCode))
+    const target=accountTarget(ctx,videoId,link.platform,link.accountId)
+    permit(ctx,target,'funds.write')
+    const businessDate=date(row.businessDate)
+    publication(ctx,videoId,link.platform,link.accountId,businessDate)
+    const summary=sales(ctx,{},{
+      shortLinkId:link.id,businessDate,sourceRefHash:sourceDigest(row.sourceRef),
+      ...Object.fromEntries(counts.map(k=>[k,row[k]]))
+    })
+    return summary.result.summaryId
+  })
+  return receipt(summaries[0],{videoId,summaryIds:summaries})
+}
+
+export function insights(ctx,{videoId}) {
+  const {db,tenant}=ctx
+  permit(ctx,{videoId},'funds.read')
+  const links=db.prepare('SELECT short_link_id shortLinkId,tracking_code trackingCode,platform,account_id accountId '+
+    'FROM short_links WHERE tenant_id=? AND video_id=? ORDER BY created_at DESC,rowid DESC').all(tenant,videoId)
+    .filter(r=>canRead(ctx,videoId,r.platform,r.accountId))
+  const index=new Map(links.map(l=>[l.shortLinkId,l]))
+  const feedback=db.prepare('SELECT summary_id summaryId,short_link_id shortLinkId,business_date businessDate,'+
+    'source_ref_hash sourceRefHash,platform_adds platformAdds,net_new_leads netNewLeads,valid_consults validConsults,'+
+    'closed_deals closedDeals FROM sales_quality_summaries WHERE tenant_id=? AND video_id=? ORDER BY business_date DESC,rowid DESC')
+    .all(tenant,videoId).filter(r=>index.has(r.shortLinkId)).map(r=>({...index.get(r.shortLinkId),...r}))
+  const evidence=db.prepare("SELECT asset_id assetId,asset_kind kind,verified_at verifiedAt FROM media_assets "+
+    "WHERE tenant_id=? AND video_id=? AND lifecycle_status='verified' AND asset_kind IN ('ad_screenshot','ad_spreadsheet') "+
+    "ORDER BY verified_at DESC").all(tenant,videoId)
+  return {videoId,links,feedback,organic:naturalRows(ctx,videoId),evidence}
 }

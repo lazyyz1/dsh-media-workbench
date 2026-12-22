@@ -48,7 +48,7 @@ export async function mediaFixture(t,options={}) {
       'shoot','edit','https://example.invalid/test','accepted','edit',1,1);
     INSERT INTO media_platform_accounts VALUES('test-a','douyin','account')`)
   const api = createMediaApiServer(config,{ db,offline:true,storage,authorityClient,videoPrefix:options.videoPrefix,
-    credentialKeys:options.credentialKeys,credentialKeyVersion:options.credentialKeyVersion })
+    credentialKeys:options.credentialKeys,credentialKeyVersion:options.credentialKeyVersion,dossierAvailable:options.dossierAvailable })
   api.start()
   await once(api,'listening')
   t.after(() => new Promise(resolve => { api.close(resolve); api.closeAllConnections() }))

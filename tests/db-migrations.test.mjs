@@ -19,12 +19,12 @@ test('显式迁移、重开、备份恢复、版本拒绝和 SQLite 约束', t =
       assert.equal(Object.values(db.prepare('PRAGMA ' + key).get())[0], value)
     assert.equal(migrateDatabase(db), LATEST_SCHEMA_VERSION)
     assert.equal(migrateDatabase(db), LATEST_SCHEMA_VERSION)
-    assert.equal(LATEST_SCHEMA_VERSION, 4)
-    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length, 48)
-    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x => x.version),[1,2,3,4])
+    assert.equal(LATEST_SCHEMA_VERSION, 5)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length, 54)
+    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x => x.version),[1,2,3,4,5])
     db.exec("INSERT INTO video_number_sequences VALUES('test-a','DZ','261221',7)")
     db.prepare('VACUUM INTO ?').run(join(dir, 'copy.sqlite'))
-    db.exec('UPDATE schema_migrations SET version=5 WHERE version=4')
+    db.exec('UPDATE schema_migrations SET version=6 WHERE version=5')
   } finally { db.close() }
   for (const name of ['test.sqlite','copy.sqlite']) {
     const copy = openDatabase(join(dir, name), { create: false })
@@ -103,7 +103,7 @@ test('真实 v1 → v2 → v3 → v4 文件升级，写版本时故障整批回�
     assert.deepEqual(historical(),before)
     db.exec('DROP TRIGGER fail_v4')
     for (let i=0;i<2;i++) {
-      assert.equal(migrateDatabase(db),4)
+      assert.equal(migrateDatabase(db),5)
       assert.ok(checkSchema(db))
       assert.deepEqual(historical(),before)
     }
@@ -125,4 +125,41 @@ test('真实 v1 → v2 → v3 → v4 文件升级，写版本时故障整批回�
       assert.throws(() => copy.exec('DELETE FROM dossier_blocks'),/read-only/)
     } finally { copy.close() }
   }
+})
+
+test('005 严格接管既有扩展表并拒绝半迁移或结构漂移', async t => {
+  const { productionPipelineSchema } = await import('../server/db/migrations/003_production_pipeline.mjs')
+  const { crewDisplayLabelsSchema } = await import('../server/db/migrations/004_crew_display_labels.mjs')
+  const { extensionGroups } = await import('../server/db/migrations/005_workbench_extensions.mjs')
+  const v4 = () => {
+    const db = openDatabase(':memory:')
+    t.after(() => db.close())
+    db.exec(initialSchema); db.exec('INSERT INTO schema_migrations VALUES(1,1)')
+    db.exec(dossierIdentitySchema); registerProtectedPages(db); db.exec('INSERT INTO schema_migrations VALUES(2,2)')
+    db.exec(productionPipelineSchema); db.exec('INSERT INTO schema_migrations VALUES(3,3)')
+    db.exec(crewDisplayLabelsSchema); db.exec('INSERT INTO schema_migrations VALUES(4,4)')
+    return db
+  }
+  // 1. Pre-existing extension group (original_lessons) with row is adopted without data loss
+  const db1 = v4()
+  db1.exec("INSERT INTO media_principals VALUES('t1','p1',1,1,1,'active','[\"member\"]',1)")
+  db1.exec("INSERT INTO videos VALUES('t1','V1','proj','edu','acc',1,0)")
+  db1.exec(extensionGroups[1].tables[0][1])
+  db1.exec("INSERT INTO original_lessons VALUES('t1','V1',1,1,'p1',1,1,1,'paid','标题','事实','动作',99)")
+  assert.equal(migrateDatabase(db1), 5)
+  assert.ok(checkSchema(db1))
+  assert.equal(db1.prepare('SELECT title FROM original_lessons WHERE video_id=?').get('V1').title, '标题')
+  assert.equal(db1.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table'").get().n, 54)
+
+  // 2. Partial haitun_observations group (only 1 of 3 tables) must fail and roll back
+  const db2 = v4()
+  db2.exec(extensionGroups[0].tables[0][1])
+  assert.throws(() => migrateDatabase(db2), /Partial extension tables/)
+  assert.deepEqual(db2.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(r=>r.version), [1,2,3,4])
+
+  // 3. Drifted DDL must fail and roll back
+  const db3 = v4()
+  db3.exec('CREATE TABLE original_lessons(id INTEGER PRIMARY KEY) STRICT')
+  assert.throws(() => migrateDatabase(db3), /Extension schema drift/)
+  assert.deepEqual(db3.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(r=>r.version), [1,2,3,4])
 })
