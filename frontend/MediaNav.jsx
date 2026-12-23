@@ -202,11 +202,11 @@ export function MediaNav({ db, me, active, demo=false, selectPage, reset, identi
                   <small>{me.name} · {roleLabel(me)}</small>
                   <button onClick={()=>location.reload()}>刷新工作台</button>
                   {location.pathname.startsWith('/media') && (() => {
-                    const links = current()?.me?.officeLinks || { sales: false, bossBoard: false }
+                    const links = current()?.me?.officeLinks || { sales: false, boss: false, bossBoard: false }
                     const o = document.querySelector('meta[name="office-origin"]')?.content || ''
                     return <>
-                      {links.sales && <button onClick={()=>{ toggle(false); location.assign(o+'/') }}>切换到销售工作台</button>}
-                      {links.bossBoard && <button onClick={()=>{ toggle(false); location.assign(o+'/boss-board') }}>切换到老板看板</button>}
+                      {links.sales && <button onClick={()=>{ toggle(false); location.assign(o+'/?sales-entry=workbench') }}>切换到销售工作台</button>}
+                      {(links.boss || links.bossBoard) && <button onClick={()=>{ toggle(false); location.assign(o+'/boss-board') }}>切换到老板看板</button>}
                       <button onClick={()=>{ toggle(false); location.assign(o ? '/media/logout' : '/office-logout') }}>退出登录</button>
                     </>
                   })()}

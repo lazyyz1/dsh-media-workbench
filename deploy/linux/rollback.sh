@@ -17,9 +17,10 @@ if [ -d "$(dirname "$CONTROL_FILE")" ]; then
   printf '{"MEDIA_MASTER_ENABLED":false,"MEDIA_UPLOAD_ENABLED":false,"MEDIA_PROCESS_ENABLED":false,"MEDIA_AI_ENABLED":false,"MEDIA_FEISHU_WRITE_ENABLED":false,"MEDIA_HAITUN_ENABLED":false}\n' > "$tmp" && mv -f "$tmp" "$CONTROL_FILE" || status=1
 fi
 
-# Step 2: The site-owned adapter must persist OFFICE_MEDIA_ENABLED=false, drain/reload and verify denial.
+# Step 2: Invoke the platform-owned adapter (/usr/local/sbin/office-media-disable, installed from
+# dsh-sales-workbench/deploy/linux/office-media-disable) to atomically persist disabled state and verify.
 # Do not let a broken or missing adapter prevent local containment.
-if ! OFFICE_MEDIA_ENABLED=false timeout -k 1 "$(remaining)" /usr/local/sbin/office-media-disable; then
+if ! timeout -k 1 "$(remaining)" /usr/local/sbin/office-media-disable; then
   echo 'Gateway denial unconfirmed. Escalate to office on-call.' >&2
   status=1
 fi

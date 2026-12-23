@@ -31,16 +31,11 @@ function shape(fields) {
 const employee = { tenantId: identifier, personId: identifier, employmentEpoch: natural }
 const plugin = { pluginId: literal('media'), grantVersion: natural }
 const session = { sessionId: identifier, sessionVersion: natural, pluginRoles: platformRoles }
-const officeNavShape = shape({ sales: v => typeof v === 'boolean', bossBoard: v => typeof v === 'boolean' })
-const principalFields = { schemaVersion: literal(1), ...employee, employmentStatus: literal('active'),
-  ...plugin, ...session, issuedAt: natural, expiresAt: natural, requestId: identifier }
+const hex64 = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
+const principal = shape({ schemaVersion: literal(1), ...employee, employmentStatus: literal('active'),
+  ...plugin, ...session, issuedAt: natural, expiresAt: natural, requestId: identifier })
 export function OfficePrincipalV1(value) {
-  ensure(value && Object.getPrototypeOf(value) === Object.prototype)
-  const keys = Object.keys(value)
-  const hasNav = Object.hasOwn(value, 'officeNav')
-  ensure(keys.length === Object.keys(principalFields).length + (hasNav ? 1 : 0))
-  ensure(Object.entries(principalFields).every(([key, check]) => Object.hasOwn(value, key) && check(value[key])))
-  if (hasNav) officeNavShape(value.officeNav)
+  principal(value)
   ensure(value.issuedAt < value.expiresAt && value.pluginRoles.includes('member'))
   return value
 }
@@ -49,7 +44,7 @@ const event = { schemaVersion: literal(1), eventId: identifier, ...employee, occ
 export const EmploymentRevocationEventV1 = shape({ ...event, eventType: literal('office.employment-revoked'),
   detectedAt: timestamp, reason: identifier })
 export const SessionRevocationEventV1 = shape({ ...event, eventType: literal('office.session-revoked'),
-  sessionVersion: natural, reason: identifier })
+  pluginId: literal('media'), sessionId: hex64, sessionVersion: natural })
 const grant = shape({ ...event, ...plugin, roles: platformRoles,
   eventType: s => ['office.plugin-grant-revoked','office.plugin-grant-changed'].includes(s) })
 export function GrantChangeEventV1(value) {
@@ -59,6 +54,18 @@ export function GrantChangeEventV1(value) {
 }
 export const AuthorityCheckRequestV1 = shape({ ...employee, ...plugin, action: identifier })
 export const AuthorityCheckResultV1 = shape({ status: s => ['VALID','INVALID','UNAVAILABLE'].includes(s) })
+export const SessionCheckRequestV1 = shape({ ...employee, grantVersion: natural, sessionId: hex64, sessionVersion: natural })
+const sessionNavShape = shape({ sales: v => typeof v === 'boolean', boss: v => typeof v === 'boolean' })
+export function SessionCheckResultV1(value) {
+  ensure(value && Object.getPrototypeOf(value) === Object.prototype)
+  if (value.status === 'VALID') {
+    ensure(Object.keys(value).length === 2 && Object.hasOwn(value, 'navigation'))
+    sessionNavShape(value.navigation)
+    return value
+  }
+  ensure(Object.keys(value).length === 1 && ['INVALID', 'UNAVAILABLE'].includes(value.status))
+  return value
+}
 
 const proof = {
   iss: literal('dsh-office-platform'), sub: identifier, tenantId: identifier, employmentEpoch: natural,

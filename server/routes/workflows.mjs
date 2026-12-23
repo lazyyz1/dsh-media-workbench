@@ -7,7 +7,7 @@ import {readLessons,saveLesson} from '../services/original-lessons.mjs'
 import {readBreakdown,saveBreakdown} from '../services/original-breakdowns.mjs'
 import * as rules from '../services/rules.mjs'
 import { identifier,sha256 } from '../../shared/contracts/office-identity-v1.mjs'
-import { requireAuthorized,localSession } from '../auth/authorization.mjs'
+import { requireAuthorized,localSession,verifyActiveSession } from '../auth/authorization.mjs'
 import { objectPolicy } from '../auth/object-policy.mjs'
 import { deny,ServiceError } from '../auth/office-verifier.mjs'
 import { check,clean,ids,parse,shape,writeOperation } from '../services/workflow.mjs'
@@ -227,9 +227,19 @@ async function dispatch(env,route,readBytes) {
   if (action==='creative.read')return {status:200,body:await creativeView(env,params)}
   if (action==='preview.read') return {status:200,body:await preview(env,params)}
   if(route.run===originalList || route.run===originalDetail || route.run===readLessons || route.run===readBreakdown) {
+    let officeLinks
+    if ((route.run===originalList || route.run===originalDetail) && env.publicOrigin && typeof authorityClient?.checkSession === 'function') {
+      const checked = await verifyActiveSession(req, { db, authorityClient, action: 'video.read' })
+      officeLinks = {
+        sales: checked.navigation.sales === true,
+        boss: checked.navigation.boss === true,
+        bossBoard: checked.navigation.boss === true,
+      }
+    }
     const current=await requireAuthorized(req,{db,action:'video.read',sensitive:true,authorityClient})
     return {status:200,body:route.run({db,actor:current,tenant:current.tenantId,person:current.personId,
-      reader:previewReader(env),storage:env.storage,archiveEnabled:env.archiveEnabled},params)}
+      reader:previewReader(env),storage:env.storage,archiveEnabled:env.archiveEnabled,
+      ...(officeLinks ? { officeLinks } : {})},params)}
   }
   if (action==='ai.budget.read' || action==='insights.read' || action==='haitun.read' || action==='funds.read' ||
       action==='haitun.materials.read' || action==='admin.grants.read' ||

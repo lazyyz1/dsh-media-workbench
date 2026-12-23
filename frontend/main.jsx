@@ -664,7 +664,7 @@ function Application(){
   if(!snapshot)return <div className="live-empty">正在读取工作台…</div>
   if(snapshot.onboardingPending){
     const info=snapshot.me||{}
-    const links=info.officeLinks||{sales:false,bossBoard:false}
+    const links=info.officeLinks||{sales:false,boss:false,bossBoard:false}
     const o=document.querySelector('meta[name="office-origin"]')?.content||''
     return <main className="live-empty" style={{maxWidth:560,margin:'64px auto',textAlign:'left',lineHeight:1.7}}>
       <h2 style={{marginBottom:8}}>欢迎进入新媒体工作台</h2>
@@ -672,8 +672,8 @@ function Application(){
       <p>{info.canManageGrants?'你具备准入管理权限，可先通过管理接口或请系统管理员配置具体业务岗位与账号范围。':'请联系主管或超级管理员为你分配业务岗位，分配完成后点击下方按钮刷新即可进入。'}</p>
       <div style={{display:'flex',gap:10,flexWrap:'wrap',marginTop:16}}>
         <button className="btn" onClick={()=>location.reload()}>刷新权限</button>
-        {links.sales&&<button className="btn" onClick={()=>location.assign(o+'/')}>切换到销售工作台</button>}
-        {links.bossBoard&&<button className="btn" onClick={()=>location.assign(o+'/boss-board')}>切换到老板看板</button>}
+        {links.sales&&<button className="btn" onClick={()=>location.assign(o+'/?sales-entry=workbench')}>切换到销售工作台</button>}
+        {(links.boss||links.bossBoard)&&<button className="btn" onClick={()=>location.assign(o+'/boss-board')}>切换到老板看板</button>}
         <button className="btn" onClick={()=>location.assign(o?'/media/logout':'/office-logout')}>退出登录</button>
       </div>
     </main>

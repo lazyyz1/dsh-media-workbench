@@ -774,9 +774,13 @@ test('N1 统一退出 + N2 总开关阻断且不丢离职撤权 + N3 默认零�
     MEDIA_TRUSTED_EXCHANGE_KEYS_JSON: JSON.stringify({ 'exchange-01': exPub.export({ format: 'pem', type: 'spki' }) }),
     MEDIA_TRUSTED_EVENT_KEYS_JSON: JSON.stringify({ 'event-01': evPub.export({ format: 'pem', type: 'spki' }) }),
   })
+  const sessionStates = new Map()
   const server = createMediaApiServer(cfg, {
     db,
-    authorityClient: { checkAuthorization: async () => ({ status: 'VALID' }) },
+    authorityClient: {
+      checkAuthorization: async () => ({ status: 'VALID' }),
+      checkSession: async query => sessionStates.get(query.sessionId) ?? { status: 'INVALID' },
+    },
   })
   await new Promise(r => server.start().once('listening', r))
   t.after(() => new Promise(r => server.close(r)))
@@ -797,14 +801,15 @@ test('N1 统一退出 + N2 总开关阻断且不丢离职撤权 + N3 默认零�
       method: 'POST', headers: { 'content-type': 'application/json', 'x-office-assertion': jws }, body,
     })
   }
-  const loginSubdomain = async (personId, pluginRoles, officeNav, sessionVersion = 1) => {
+  const loginSubdomain = async (personId, pluginRoles, nav, deviceTag = 'dev1', sessionVersion = 1) => {
     const nowSec = Math.floor(Date.now() / 1000)
+    const sessionId = sha256('session:' + personId + ':' + deviceTag + ':' + sessionVersion)
+    sessionStates.set(sessionId, { status: 'VALID', navigation: nav })
     const payload = {
       schemaVersion: 1, tenantId: 't-n', personId, employmentEpoch: 0,
       employmentStatus: 'active', pluginId: 'media', grantVersion: 1, pluginRoles,
-      sessionId: 'sess-' + personId + '-' + sessionVersion, sessionVersion,
-      issuedAt: nowSec, expiresAt: nowSec + 60, requestId: 'req-' + personId + '-' + sessionVersion,
-      officeNav,
+      sessionId, sessionVersion,
+      issuedAt: nowSec, expiresAt: nowSec + 60, requestId: 'req-' + personId + '-' + deviceTag + '-' + sessionVersion,
     }
     const res = await signAndPost('/internal/media/v1/session-exchange', 'dsh-media-api', 'exchange-01', exKey, payload, {
       sessionId: payload.sessionId, sessionVersion, pluginRoles, grantVersion: 1,
@@ -813,59 +818,75 @@ test('N1 统一退出 + N2 总开关阻断且不丢离职撤权 + N3 默认零�
     const { ssoTicket } = await res.json()
     const c = await fetch(baseUrl + '/media/sso/consume?ticket=' + encodeURIComponent(ssoTicket), { redirect: 'manual' })
     assert.equal(c.status, 302)
-    return c.headers.get('set-cookie').split(';')[0]
+    return { cookie: c.headers.get('set-cookie').split(';')[0], sessionId }
   }
 
-  // N3: Default AUTO_PROVISION=false -> pure media member gets entry ONLY (0 business/fund roles, sales & bossBoard hidden)
-  const mediaCookie = await loginSubdomain('P-pure-media', ['member'], { sales: false, bossBoard: false }, 1)
-  const mePureRes = await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: mediaCookie } })
+  // N3: Default AUTO_PROVISION=false -> pure media member gets entry ONLY (0 business/fund roles, sales & boss hidden via session-check)
+  const dev1 = await loginSubdomain('P-pure-media', ['member'], { sales: false, boss: false }, 'dev1', 1)
+  const dev2 = await loginSubdomain('P-pure-media', ['member'], { sales: false, boss: false }, 'dev2', 1)
+  const mePureRes = await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: dev1.cookie } })
   assert.equal(mePureRes.status, 200)
   const mePure = await mePureRes.json()
   assert.equal(mePure.onboardingPending, true)
   assert.deepEqual(mePure.domainRoles, [])
   assert.equal(mePure.canViewFunds, false)
   assert.equal(mePure.canManageGrants, false)
-  assert.deepEqual(mePure.officeLinks, { sales: false, bossBoard: false })
+  assert.deepEqual(mePure.officeLinks, { sales: false, boss: false, bossBoard: false })
   // All 4 static assets return 200 (N4)
   for (const name of REQUIRED_LIVE_ASSETS) {
-    const r = await fetch(baseUrl + '/media/assets/original/' + name, { headers: { cookie: mediaCookie } })
+    const r = await fetch(baseUrl + '/media/assets/original/' + name, { headers: { cookie: dev1.cookie } })
     assert.equal(r.status, 200)
   }
   // Business endpoints strictly 403 without explicit business grant
-  assert.equal((await fetch(baseUrl + '/media/api/v1/workbench/original', { headers: { cookie: mediaCookie } })).status, 403)
-  assert.equal((await fetch(baseUrl + '/media/api/v1/imports/ad-candidates', { headers: { cookie: mediaCookie } })).status, 403)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/workbench/original', { headers: { cookie: dev1.cookie } })).status, 403)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/imports/ad-candidates', { headers: { cookie: dev1.cookie } })).status, 403)
 
-  // N3: Sales Super Admin gets entry + canManageGrants + officeLinks from Office, STILL zero unearned boss/funds role!
-  const superCookie = await loginSubdomain('P-super', ['member', 'access_admin'], { sales: true, bossBoard: true }, 1)
-  const meSuper = await (await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: superCookie } })).json()
+  // N3: Sales Super Admin gets entry + canManageGrants + live officeLinks from Office session-check, STILL zero unearned boss/funds role!
+  const superSess = await loginSubdomain('P-super', ['member', 'access_admin'], { sales: true, boss: true }, 'dev1', 1)
+  const meSuper = await (await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: superSess.cookie } })).json()
   assert.equal(meSuper.onboardingPending, true)
   assert.deepEqual(meSuper.domainRoles, [])
   assert.equal(meSuper.canViewFunds, false)
   assert.equal(meSuper.canManageGrants, true)
-  assert.deepEqual(meSuper.officeLinks, { sales: true, bossBoard: true })
-  assert.equal((await fetch(baseUrl + '/media/api/v1/admin/grants', { headers: { cookie: superCookie } })).status, 200)
+  assert.deepEqual(meSuper.officeLinks, { sales: true, boss: true, bossBoard: true })
+  assert.equal((await fetch(baseUrl + '/media/api/v1/admin/grants', { headers: { cookie: superSess.cookie } })).status, 200)
 
-  // N1: Office unified logout pushes office.session-revoked -> old subdomain cookie immediately fails on /media & /me!
-  const logoutEv = await signAndPost('/internal/media/v1/session-revocations', 'dsh-media-events', 'event-01', evKey, {
-    schemaVersion: 1, eventId: 'ev-logout-1', tenantId: 't-n', personId: 'P-pure-media',
-    employmentEpoch: 0, eventType: 'office.session-revoked', sessionVersion: 2,
-    reason: 'office_logout', occurredAt: new Date().toISOString(),
-  })
+  // N1: Office unified logout pushes office.session-revoked for dev1 ONLY -> dev1 immediately revoked, dev2 stays logged in!
+  const logoutBody = {
+    schemaVersion: 1, eventType: 'office.session-revoked', eventId: 'ev-logout-1',
+    tenantId: 't-n', personId: 'P-pure-media', employmentEpoch: 0,
+    occurredAt: new Date().toISOString(), pluginId: 'media',
+    sessionId: dev1.sessionId, sessionVersion: 1,
+  }
+  const logoutEv = await signAndPost('/internal/media/v1/session-revocations', 'dsh-media-events', 'event-01', evKey, logoutBody)
   assert.equal(logoutEv.status, 200)
-  assert.equal((await fetch(baseUrl + '/media', { headers: { cookie: mediaCookie }, redirect: 'manual' })).status, 302)
-  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: mediaCookie } })).status, 401)
-  // Re-login after logout with sessionVersion: 2 succeeds cleanly!
-  const relogCookie = await loginSubdomain('P-pure-media', ['member'], { sales: false, bossBoard: false }, 2)
-  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: relogCookie } })).status, 200)
+  const logoutReceipt = await logoutEv.json()
+  assert.equal(logoutReceipt.eventId, 'ev-logout-1')
+  assert.equal(logoutReceipt.employmentEpoch, 0)
+  assert.equal(logoutReceipt.status, 'applied')
+  // Idempotent replay with same eventId returns exact same receipt
+  const replayEv = await signAndPost('/internal/media/v1/session-revocations', 'dsh-media-events', 'event-01', evKey, logoutBody)
+  assert.equal(replayEv.status, 200)
+  assert.deepEqual(await replayEv.json(), logoutReceipt)
+  // dev1 revoked immediately, dev2 untouched!
+  assert.equal((await fetch(baseUrl + '/media', { headers: { cookie: dev1.cookie }, redirect: 'manual' })).status, 302)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: dev1.cookie } })).status, 401)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: dev2.cookie } })).status, 200)
+  // Even without async event, session-check INVALID immediately revokes dev2 locally and rejects with 401!
+  sessionStates.set(dev2.sessionId, { status: 'INVALID' })
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: dev2.cookie } })).status, 401)
+  // Re-login after logout succeeds cleanly!
+  const relog = await loginSubdomain('P-pure-media', ['member'], { sales: false, boss: false }, 'dev3', 1)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: relog.cookie } })).status, 200)
 
   // N2: Flip MEDIA_MASTER_ENABLED=false while process is STILL RUNNING -> ALL browser/API routes return 503!
   writeFileSync(ctrlFile, JSON.stringify({ MEDIA_MASTER_ENABLED: false }))
   clearRuntimeControlCache()
   assert.equal((await fetch(baseUrl + '/healthz')).status, 200)
-  assert.equal((await fetch(baseUrl + '/media', { headers: { cookie: relogCookie }, redirect: 'manual' })).status, 503)
-  assert.equal((await fetch(baseUrl + '/media/assets/original/workbench.js', { headers: { cookie: relogCookie } })).status, 503)
-  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: relogCookie } })).status, 503)
-  assert.equal((await fetch(baseUrl + '/media/api/v1/admin/grants', { headers: { cookie: superCookie } })).status, 503)
+  assert.equal((await fetch(baseUrl + '/media', { headers: { cookie: relog.cookie }, redirect: 'manual' })).status, 503)
+  assert.equal((await fetch(baseUrl + '/media/assets/original/workbench.js', { headers: { cookie: relog.cookie } })).status, 503)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: relog.cookie } })).status, 503)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/admin/grants', { headers: { cookie: superSess.cookie } })).status, 503)
   // Internal offboarding revocation STILL accepted during shutdown (never dropped!)
   const departEv = await signAndPost('/internal/media/v1/employment-revocations', 'dsh-media-events', 'event-01', evKey, {
     schemaVersion: 1, eventId: 'ev-dep-1', tenantId: 't-n', personId: 'P-pure-media',
@@ -876,6 +897,6 @@ test('N1 统一退出 + N2 总开关阻断且不丢离职撤权 + N3 默认零�
   // Re-enable MEDIA_MASTER_ENABLED=true -> departed user stays 401 (NEVER resurrected!), active user recovers 200!
   writeFileSync(ctrlFile, JSON.stringify(Object.fromEntries(CONTROL_FLAGS.map(k => [k, true]))))
   clearRuntimeControlCache()
-  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: relogCookie } })).status, 401)
-  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: superCookie } })).status, 200)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: relog.cookie } })).status, 401)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: superSess.cookie } })).status, 200)
 })

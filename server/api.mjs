@@ -13,7 +13,7 @@ import { checkSchema } from './db/migrate.mjs'
 import { paths, sha256, identifier } from '../shared/contracts/office-identity-v1.mjs'
 import { createOfficeVerifier, deny, ServiceError } from './auth/office-verifier.mjs'
 import { exchangeSession, applyEmploymentRevocation, applyGrantChange, applySessionRevocation, audit } from './auth/session-service.mjs'
-import { createAuthorityClient, extractMediaCookie, rejectSpoofed, requireAuthorized, localSession } from './auth/authorization.mjs'
+import { createAuthorityClient, extractMediaCookie, rejectSpoofed, requireAuthorized, localSession, verifyActiveSession } from './auth/authorization.mjs'
 import { navigationPolicy, objectPolicy } from './auth/object-policy.mjs'
 import { matchWorkflow,workflow } from './routes/workflows.mjs'
 import { createPlaybackAccess } from './storage/playback-access.mjs'
@@ -96,11 +96,6 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const { dbPath, stateDir, officeOrigin, publicOrigin } = config
   const browserOrigin = publicOrigin ?? officeOrigin
   const ssoTickets = new Map()
-  const sessionNav = new Map()
-  const onOfficeNav = (tokenHash, nav) => {
-    if (sessionNav.size >= 4096) sessionNav.delete(sessionNav.keys().next().value)
-    sessionNav.set(tokenHash, { sales: nav?.sales === true, bossBoard: nav?.bossBoard === true })
-  }
   const issueTicket = ({ token, expiresAt, tenantId, personId }) => {
     const now = Date.now()
     for (const [k, v] of ssoTickets) if (v.until <= now) ssoTickets.delete(k)
@@ -210,7 +205,6 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         const cookieToken = extractMediaCookie(req.headers.cookie)
         if (db && cookieToken) {
           const hash = sha256(cookieToken)
-          sessionNav.delete(hash)
           db.prepare('UPDATE media_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL')
             .run(Date.now(), hash)
         }
@@ -250,15 +244,20 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
           defaultBusinessLine: config.defaultBusinessLine,
           defaultAccountId: config.defaultAccountId,
           issueTicket,
-          onOfficeNav,
         }))
       }
       if (req.headers['x-office-assertion']) deny()
       if (file) {
         let actor
-        try { actor = localSession(req, db) }
+        try {
+          if (publicOrigin && file.endsWith('.html') && typeof authorityClient?.checkSession === 'function') {
+            actor = (await verifyActiveSession(req, { db, authorityClient, action: 'web.read' })).actor
+          } else {
+            actor = localSession(req, db)
+          }
+        }
         catch (err) {
-          if (publicOrigin && officeOrigin && file.endsWith('.html')) {
+          if (publicOrigin && officeOrigin && file.endsWith('.html') && err instanceof ServiceError && err.status === 401) {
             res.writeHead(302, { location: officeOrigin + '/media', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
             return res.end()
           }
@@ -269,7 +268,7 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       }
       const route = matchWorkflow(method,path)
       if (route) {
-        const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin:browserOrigin,authorityClient,
+        const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin:browserOrigin,publicOrigin,authorityClient,
           ruleReader:capabilities.feishu ? dependencies.ruleReader : undefined,
           archiveEnabled:dossierEnabled(),archiveRoot:dependencies.archiveRoot??config.workRoot,
           previewOffline:!config.production && dependencies.offline===true,
@@ -291,12 +290,22 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         raw = await readBytes(req)
       }
       const isMe = method === 'GET' && path === '/media/api/v1/me'
-      const actor = await requireAuthorized(req, { db, authorityClient, action: write ? 'dossier.sync' : 'media.read',
-        sensitive: write || (isMe && Boolean(publicOrigin)) })
+      let actor
+      let officeLinks = { sales: false, boss: false, bossBoard: false }
+      if (isMe && publicOrigin && typeof authorityClient?.checkSession === 'function') {
+        const checked = await verifyActiveSession(req, { db, authorityClient, action: 'media.me' })
+        actor = checked.actor
+        officeLinks = {
+          sales: checked.navigation.sales === true,
+          boss: checked.navigation.boss === true,
+          bossBoard: checked.navigation.boss === true,
+        }
+      } else {
+        actor = await requireAuthorized(req, { db, authorityClient, action: write ? 'dossier.sync' : 'media.read',
+          sensitive: write || (isMe && Boolean(publicOrigin)) })
+      }
       if (isMe) {
         const grants = navigationPolicy(db, actor)
-        const tokenHash = req.headers.authorization?.startsWith('Bearer ') ? sha256(req.headers.authorization.slice(7)) : ''
-        const officeLinks = sessionNav.get(tokenHash) ?? { sales: false, bossBoard: false }
         const pRow = db.prepare("SELECT plugin_roles FROM media_principals WHERE tenant_id=? AND person_id=? AND employment_status='active'")
           .get(actor.tenantId, actor.personId)
         const pluginRoles = pRow ? JSON.parse(pRow.plugin_roles || '[]') : []

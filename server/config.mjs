@@ -60,10 +60,10 @@ export function loadConfig(env = process.env) {
   for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR', workRoot: 'WORK_ROOT',
     feishuSpaceId: 'FEISHU_SPACE_ID', feishuParentNodeToken: 'FEISHU_PARENT_NODE_TOKEN',
     apiAuthorityFile: 'API_AUTHORITY_FILE', workerAuthorityFile: 'WORKER_AUTHORITY_FILE',
-    authorityUrl: 'AUTHORITY_URL', officeOrigin: 'OFFICE_ORIGIN', publicOrigin: 'PUBLIC_ORIGIN' })) {
+    authorityUrl: 'AUTHORITY_URL', sessionCheckUrl: 'SESSION_CHECK_URL', officeOrigin: 'OFFICE_ORIGIN', publicOrigin: 'PUBLIC_ORIGIN' })) {
     const value = env['MEDIA_' + suffix]
     if (!value) continue
-    if (key === 'authorityUrl' || key === 'officeOrigin' || key === 'publicOrigin') {
+    if (key === 'authorityUrl' || key === 'sessionCheckUrl' || key === 'officeOrigin' || key === 'publicOrigin') {
       const url = URL.parse(value)
       if (!url || url.username || url.password || url.hash || url.search
         || !(url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')

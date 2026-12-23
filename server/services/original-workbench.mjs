@@ -185,7 +185,7 @@ export function originalWorkbench(data) {
 function project(ctx,data) {
   const {db,actor}=ctx
   const grants=navigationPolicy(db,actor)
-  const me={...actor,...grants,...selfLabel(db,actor)}
+  const me={...actor,...grants,...selfLabel(db,actor),...(ctx.officeLinks?{officeLinks:ctx.officeLinks}:{})}
   if(me.canViewFunds && me.domainRoles.some(r=>['boss','ops'].includes(r)))me.dossierSyncEnabled=ctx.archiveEnabled===true
   const scopes=data.scopes.map(s=>has(s,'video.create')?{...s,crew:crewOptions(ctx,s)}:s)
   const {enabled,lessons,permitted}=visibleLessons(ctx,data.videos.map(v=>v.videoId))

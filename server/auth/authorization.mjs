@@ -1,4 +1,4 @@
-import { AuthorityCheckRequestV1, AuthorityCheckResultV1, sha256 } from '../../shared/contracts/office-identity-v1.mjs'
+import { AuthorityCheckRequestV1, AuthorityCheckResultV1, SessionCheckRequestV1, SessionCheckResultV1, sha256 } from '../../shared/contracts/office-identity-v1.mjs'
 import { lstatSync, openSync, closeSync, fstatSync, readFileSync, constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { deny } from './office-verifier.mjs'
@@ -34,7 +34,10 @@ export function createAuthorityClient(config, service) {
   if (!url || url.username || url.password || url.search || url.hash ||
     !(url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')
     || !file || !isAbsolute(file)) return
-  return { async checkAuthorization(query, { signal } = {}) {
+  const sessionUrl = service === 'media-api'
+    ? URL.parse(config.sessionCheckUrl || new URL('/internal/office/v1/media/session-check', url.origin).href)
+    : undefined
+  const client = { async checkAuthorization(query, { signal } = {}) {
     const deadline = AbortSignal.timeout(2500)
     const secret = readCredential(file)
     const response = await fetch(url, { method: 'POST', redirect: 'error',
@@ -47,6 +50,22 @@ export function createAuthorityClient(config, service) {
     }
     return AuthorityCheckResultV1(await response.json())
   } }
+  if (sessionUrl && (sessionUrl.protocol === 'https:' || sessionUrl.protocol === 'http:' && sessionUrl.hostname === '127.0.0.1')) {
+    client.checkSession = async function checkSession(query, { signal } = {}) {
+      const deadline = AbortSignal.timeout(2500)
+      const secret = readCredential(file)
+      const response = await fetch(sessionUrl, { method: 'POST', redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+        headers: { 'content-type': 'application/json', 'x-office-service': 'media-api', authorization: 'Bearer ' + secret },
+        body: JSON.stringify(SessionCheckRequestV1(query)) })
+      if (response.status !== 200) {
+        await response.body?.cancel()
+        unavailable()
+      }
+      return SessionCheckResultV1(await response.json())
+    }
+  }
+  return client
 }
 
 export function extractMediaCookie(rawCookie) {
@@ -78,12 +97,13 @@ export async function checkAuthority(authorityClient, actor, action, timeoutMs =
   } catch { unavailable() } finally { clearTimeout(timer) }
 }
 
-export function localSession(request, db, now = Date.now()) {
+export function localSessionRecord(request, db, now = Date.now()) {
   rejectSpoofed(request.headers)
   const match = /^Bearer ([\w-]{43})$/.exec(request.headers.authorization)
   if (!match) deny()
   const session = db.prepare(`SELECT s.tenant_id tenantId,s.person_id personId,s.employment_epoch employmentEpoch,
-    s.grant_version grantVersion,s.authz_version authzVersion,p.plugin_roles access
+    s.grant_version grantVersion,s.authz_version authzVersion,s.session_id sessionId,
+    s.session_version sessionVersion,p.plugin_roles access
     FROM media_sessions s JOIN media_principals p USING(tenant_id,person_id,employment_epoch,
       grant_version,authz_version,session_version)
     WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>? AND p.employment_status='active'`)
@@ -92,6 +112,45 @@ export function localSession(request, db, now = Date.now()) {
   if (!Array.isArray(roles) || !roles.includes('member')) deny()
   delete session.access
   return { ...session }
+}
+
+export function localSession(request, db, now = Date.now()) {
+  const { tenantId, personId, employmentEpoch, grantVersion, authzVersion } = localSessionRecord(request, db, now)
+  return { tenantId, personId, employmentEpoch, grantVersion, authzVersion }
+}
+
+export async function checkOfficeSession(authorityClient, session, timeoutMs = 3000) {
+  const { tenantId, personId, employmentEpoch, grantVersion, sessionId, sessionVersion } = session
+  const query = SessionCheckRequestV1({ tenantId, personId, employmentEpoch, grantVersion, sessionId, sessionVersion })
+  const controller = new AbortController()
+  let timer
+  try {
+    const result = await Promise.race([
+      authorityClient.checkSession(query, { signal: controller.signal }),
+      new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject() }, timeoutMs) }),
+    ])
+    const parsed = SessionCheckResultV1(result)
+    if (parsed.status === 'UNAVAILABLE') unavailable()
+    return parsed.status === 'VALID'
+      ? { valid: true, navigation: { sales: parsed.navigation.sales === true, boss: parsed.navigation.boss === true } }
+      : { valid: false }
+  } catch { unavailable() } finally { clearTimeout(timer) }
+}
+
+export async function verifyActiveSession(request, { db, authorityClient, action = 'session.check' }) {
+  const record = localSessionRecord(request, db)
+  const result = await checkOfficeSession(authorityClient, record)
+  if (!result.valid) {
+    transaction(db, () => {
+      const now = Date.now()
+      db.prepare('UPDATE media_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL')
+        .run(now, sha256(request.headers.authorization.slice(7)))
+      audit(db, record, action, 'session', 'invalid', now)
+    })
+    deny(401, 'SESSION_INVALID')
+  }
+  const actor = localSession(request, db)
+  return { actor, navigation: result.navigation }
 }
 
 // Compatibility projection for callers that only need the two original fields.

@@ -51,7 +51,7 @@ function project(db, value, status, grantVersion, authzVersion, access, sessionV
 
 export function exchangeSession(request, { db, verifier, now = Date.now(), publicOrigin, sessionTtlMs,
   autoProvisionDefaults = false, defaultProjectId = 'default', defaultBusinessLine = 'main',
-  defaultAccountId = 'default', issueTicket, onOfficeNav }) {
+  defaultAccountId = 'default', issueTicket }) {
   const { claims, value: p } = verifier(request, paths.exchange, now)
   return transaction(db, () => {
     consume(db, claims)
@@ -94,9 +94,6 @@ export function exchangeSession(request, { db, verifier, now = Date.now(), publi
       session_version,session_id,token_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`)
       .run(...subject(p), p.employmentEpoch, p.grantVersion, authzVersion, p.sessionVersion, p.sessionId, sha256(token), expiresAt)
     audit(db, p, 'session.exchange', p.requestId, 'issued', now)
-    if (typeof onOfficeNav === 'function') {
-      onOfficeNav(sha256(token), p.officeNav ?? { sales: false, bossBoard: false })
-    }
     const ssoTicket = publicOrigin && typeof issueTicket === 'function'
       ? issueTicket({ token, expiresAt, tenantId: p.tenantId, personId: p.personId })
       : undefined
@@ -139,11 +136,11 @@ function applyEvent(request, { db, verifier, now = Date.now() }, path) {
 export const applyEmploymentRevocation = (request, options) => applyEvent(request, options, paths.revoke)
 export const applyGrantChange = (request, options) => applyEvent(request, options, paths.grant)
 
-// Unified logout push from Office: revokes all live media sessions for this principal
-// without revoking employment or business grants, and advances session_version to block stale replays.
+// Unified logout push from Office: revokes ONLY the targeted sessionId
+// without touching employment status, business grants, or other live devices.
 export function applySessionRevocation(request, { db, verifier, now = Date.now() }) {
   const { claims, value: event } = verifier(request, paths.sessionRevoke, now)
-  const { tenantId, employmentEpoch, eventId, sessionVersion } = event
+  const { tenantId, employmentEpoch, eventId, sessionId } = event
   return transaction(db, () => {
     const receipt = db.prepare('SELECT * FROM media_revocation_receipts WHERE tenant_id=? AND event_id=?')
       .get(tenantId, eventId)
@@ -153,23 +150,19 @@ export function applySessionRevocation(request, { db, verifier, now = Date.now()
     }
     consume(db, claims)
     const old = current(db, event)
-    const result = { eventId, employmentEpoch, status: 'applied', revokedSessions: 0 }
+    const result = { eventId, employmentEpoch, status: 'already_converged', revokedSessions: 0 }
     if (!old) {
       result.status = 'already_converged'
     } else if (old.employment_epoch > employmentEpoch) {
       result.status = 'ignored_stale_epoch'
-    } else if (old.employment_epoch === employmentEpoch && sessionVersion < old.session_version) {
-      result.status = 'already_converged'
     } else {
-      result.revokedSessions = db.prepare(`UPDATE media_sessions SET revoked_at=? WHERE ${owner} AND revoked_at IS NULL`)
-        .run(now, ...subject(event)).changes
-      if (old.employment_epoch === employmentEpoch && sessionVersion > old.session_version) {
-        db.prepare(`UPDATE media_principals SET session_version=? WHERE ${owner}`)
-          .run(sessionVersion, ...subject(event))
-      }
+      result.revokedSessions = db.prepare(`UPDATE media_sessions SET revoked_at=?
+        WHERE ${owner} AND employment_epoch=? AND session_id=? AND revoked_at IS NULL`)
+        .run(now, ...subject(event), employmentEpoch, sessionId).changes
+      result.status = result.revokedSessions > 0 ? 'applied' : 'already_converged'
     }
-    audit(db, event, event.eventType, eventId, result.status, now)
     if (old) {
+      audit(db, event, event.eventType, eventId, result.status, now)
       db.prepare('INSERT INTO media_revocation_receipts VALUES(?,?,?,?,?,?)')
         .run(...subject(event), eventId, claims.bodySha256, JSON.stringify(result), now)
     }
