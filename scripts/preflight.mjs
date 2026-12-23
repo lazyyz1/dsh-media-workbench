@@ -3,6 +3,7 @@ import { userInfo } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { credentialsReady } from '../server/readiness.mjs'
+import { verifyLiveAssets } from '../server/web-assets.mjs'
 import { loadConfig } from '../server/config.mjs'
 import { authorityReady } from '../server/auth/authorization.mjs'
 import { createOfficeVerifier } from '../server/auth/office-verifier.mjs'
@@ -91,7 +92,10 @@ export async function preflight({ role,env=process.env,readyzUrl,liveCos=false,r
   }
   let config
   check('environment',() => (config=validateEnvironment(role,env)))
-  if (role==='api') optional.credentialsEnabled = env.MEDIA_API_CREDENTIALS_ENABLED==='true'
+  if (role==='api') {
+    check('webAssets', () => verifyLiveAssets().ok)
+    optional.credentialsEnabled = env.MEDIA_API_CREDENTIALS_ENABLED==='true'
+  }
   if (optional.credentialsEnabled)
     check('credentials',()=>checks.environment && checks.salesIsolation!==false && credentialsReady(config))
   if (checks.environment && checks.salesIsolation!==false && role!=='host') {

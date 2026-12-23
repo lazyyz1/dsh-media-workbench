@@ -12,7 +12,7 @@ import { openDatabase, transaction } from './db/connection.mjs'
 import { checkSchema } from './db/migrate.mjs'
 import { paths, sha256, identifier } from '../shared/contracts/office-identity-v1.mjs'
 import { createOfficeVerifier, deny, ServiceError } from './auth/office-verifier.mjs'
-import { exchangeSession, applyEmploymentRevocation, applyGrantChange, audit } from './auth/session-service.mjs'
+import { exchangeSession, applyEmploymentRevocation, applyGrantChange, applySessionRevocation, audit } from './auth/session-service.mjs'
 import { createAuthorityClient, extractMediaCookie, rejectSpoofed, requireAuthorized, localSession } from './auth/authorization.mjs'
 import { navigationPolicy, objectPolicy } from './auth/object-policy.mjs'
 import { matchWorkflow,workflow } from './routes/workflows.mjs'
@@ -21,7 +21,7 @@ import { readRuntimeControl } from './runtime/runtime-control.mjs'
 import { readWorkerHeartbeat } from './runtime/worker-heartbeat.mjs'
 
 const services = new Map([[paths.exchange, exchangeSession], [paths.revoke, applyEmploymentRevocation],
-  [paths.grant, applyGrantChange]])
+  [paths.grant, applyGrantChange], [paths.sessionRevoke, applySessionRevocation]])
 
 async function readBytes(req,limit=16384) {
   const chunks = []
@@ -96,6 +96,11 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const { dbPath, stateDir, officeOrigin, publicOrigin } = config
   const browserOrigin = publicOrigin ?? officeOrigin
   const ssoTickets = new Map()
+  const sessionNav = new Map()
+  const onOfficeNav = (tokenHash, nav) => {
+    if (sessionNav.size >= 4096) sessionNav.delete(sessionNav.keys().next().value)
+    sessionNav.set(tokenHash, { sales: nav?.sales === true, bossBoard: nav?.bossBoard === true })
+  }
   const issueTicket = ({ token, expiresAt, tenantId, personId }) => {
     const now = Date.now()
     for (const [k, v] of ssoTickets) if (v.until <= now) ssoTickets.delete(k)
@@ -170,8 +175,14 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         return send(ok ? 200 : 503, { service: 'media-api', status: live ? 'ok' : ok ? 'ready' : 'unavailable',
           mode, capabilities })
       }
+      const internal = /^\/internal\/media\/v1(?:\/|$)/.test(path)
+      // N2: Unified master kill-switch constrains ALL browser pages, assets, SSO, and business reads/writes
+      // without stopping the process, while keeping /healthz, /readyz, and internal revocation channels open!
+      if (!internal && !readRuntimeControl().MEDIA_MASTER_ENABLED) {
+        return send(503, { error: 'MEDIA_DISABLED' })
+      }
       if (publicOrigin && method === 'GET' && path === '/media/sso/consume') {
-        if (!db || !verifier || !ready() || recoveryHeld(config) || !readRuntimeControl().MEDIA_MASTER_ENABLED) {
+        if (!db || !verifier || !ready() || recoveryHeld(config)) {
           return send(503, { error: 'MEDIA_DISABLED' })
         }
         const params = new URLSearchParams(req.url.includes('?') ? req.url.slice(req.url.indexOf('?') + 1) : '')
@@ -198,20 +209,21 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       if (publicOrigin && ((method === 'GET' && path === '/media/logout') || (method === 'POST' && path === '/media/api/v1/logout'))) {
         const cookieToken = extractMediaCookie(req.headers.cookie)
         if (db && cookieToken) {
+          const hash = sha256(cookieToken)
+          sessionNav.delete(hash)
           db.prepare('UPDATE media_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL')
-            .run(Date.now(), sha256(cookieToken))
+            .run(Date.now(), hash)
         }
         const clearCookie = mediaCookieHeader('', 0)
         if (method === 'GET' && officeOrigin) {
           res.writeHead(302, { location: officeOrigin + '/office-logout', 'set-cookie': clearCookie, 'cache-control': 'no-store' })
           return res.end()
         }
-        return send(200, { ok: true }, { 'set-cookie': clearCookie })
+        return send(200, { ok: true, officeLogoutUrl: officeOrigin ? officeOrigin + '/office-logout' : null }, { 'set-cookie': clearCookie })
       }
-      const internal = /^\/internal\/media\/v1(?:\/|$)/.test(path)
       const file = method==='GET' && webAsset(path)
       if (!file && !internal && !/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(404, { error: 'not_found' })
-      // Employment and grant revocations must still reach a frozen service.
+      // Employment, grant and session revocations must still reach a frozen service.
       if (!internal && method!=='GET') requireWritable()
       if (!db || !verifier || !ready()) deny()
       if (!internal && publicOrigin && !req.headers.authorization && req.headers.cookie) {
@@ -227,6 +239,9 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         const handler = services.get(req.url)
         const jws = req.headers['x-office-assertion']
         if (!handler || method !== 'POST' || !jws || req.headers.authorization || req.headers.origin) deny()
+        if (req.url === paths.exchange && !readRuntimeControl().MEDIA_MASTER_ENABLED) {
+          return send(503, { error: 'MEDIA_DISABLED' })
+        }
         return send(200, handler({ method, path, jws, rawBody: await readBytes(req) }, {
           db, verifier, publicOrigin,
           sessionTtlMs: config.sessionTtlMs,
@@ -235,11 +250,11 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
           defaultBusinessLine: config.defaultBusinessLine,
           defaultAccountId: config.defaultAccountId,
           issueTicket,
+          onOfficeNav,
         }))
       }
       if (req.headers['x-office-assertion']) deny()
       if (file) {
-        if (publicOrigin && !readRuntimeControl().MEDIA_MASTER_ENABLED) return send(503, { error: 'MEDIA_DISABLED' })
         let actor
         try { actor = localSession(req, db) }
         catch (err) {
@@ -275,16 +290,29 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
           || req.headers['x-csrf-token'] !== sha256(req.headers.authorization)) deny(403, 'INVALID_SOURCE')
         raw = await readBytes(req)
       }
+      const isMe = method === 'GET' && path === '/media/api/v1/me'
       const actor = await requireAuthorized(req, { db, authorityClient, action: write ? 'dossier.sync' : 'media.read',
-        sensitive: write })
-      if (method === 'GET' && path === '/media/api/v1/me') {
+        sensitive: write || (isMe && Boolean(publicOrigin)) })
+      if (isMe) {
         const grants = navigationPolicy(db, actor)
-        if (!grants.domainRoles.length) deny(403, 'FORBIDDEN')
+        const tokenHash = req.headers.authorization?.startsWith('Bearer ') ? sha256(req.headers.authorization.slice(7)) : ''
+        const officeLinks = sessionNav.get(tokenHash) ?? { sales: false, bossBoard: false }
+        const pRow = db.prepare("SELECT plugin_roles FROM media_principals WHERE tenant_id=? AND person_id=? AND employment_status='active'")
+          .get(actor.tenantId, actor.personId)
+        const pluginRoles = pRow ? JSON.parse(pRow.plugin_roles || '[]') : []
+        const canManageGrants = Array.isArray(pluginRoles) && pluginRoles.includes('access_admin')
+        if (!grants.domainRoles.length) {
+          if (!publicOrigin) deny(403, 'FORBIDDEN')
+          return send(200, { ...actor, domainRoles: [], canViewFunds: false, navigation: ['onboarding'],
+            onboardingPending: true, canManageGrants, officeLinks, ...selfLabel(db, actor),
+            desktopCapabilities: { haitun: false, dailySync: false, materialSync: false, minimumBridgeVersion: '1.0.0' } })
+        }
         const ctrl = readRuntimeControl()
         const manager = grants.canViewFunds && grants.domainRoles.some(role=>role==='boss' || role==='ops')
         const haitun = ctrl.MEDIA_MASTER_ENABLED && ctrl.MEDIA_HAITUN_ENABLED && grants.canViewFunds &&
           grants.domainRoles.some(role=>role==='boss' || role==='ops' || role==='media_buyer')
         return send(200, { ...actor, ...grants, ...selfLabel(db,actor),
+          ...(publicOrigin ? { officeLinks, canManageGrants } : {}),
           desktopCapabilities: { haitun, dailySync: haitun, materialSync: haitun, minimumBridgeVersion: '1.0.0' },
           ...manager && { dossierSyncEnabled:dossierEnabled() } })
       }

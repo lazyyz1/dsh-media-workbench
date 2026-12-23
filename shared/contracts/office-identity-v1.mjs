@@ -4,6 +4,7 @@ export const paths = Object.freeze({
   exchange: '/internal/media/v1/session-exchange',
   revoke: '/internal/media/v1/employment-revocations',
   grant: '/internal/media/v1/grant-changes',
+  sessionRevoke: '/internal/media/v1/session-revocations',
 })
 export const exchangeAudience = 'dsh-media-api'
 export const eventAudience = 'dsh-media-events'
@@ -30,10 +31,16 @@ function shape(fields) {
 const employee = { tenantId: identifier, personId: identifier, employmentEpoch: natural }
 const plugin = { pluginId: literal('media'), grantVersion: natural }
 const session = { sessionId: identifier, sessionVersion: natural, pluginRoles: platformRoles }
-const principal = shape({ schemaVersion: literal(1), ...employee, employmentStatus: literal('active'),
-  ...plugin, ...session, issuedAt: natural, expiresAt: natural, requestId: identifier })
+const officeNavShape = shape({ sales: v => typeof v === 'boolean', bossBoard: v => typeof v === 'boolean' })
+const principalFields = { schemaVersion: literal(1), ...employee, employmentStatus: literal('active'),
+  ...plugin, ...session, issuedAt: natural, expiresAt: natural, requestId: identifier }
 export function OfficePrincipalV1(value) {
-  principal(value)
+  ensure(value && Object.getPrototypeOf(value) === Object.prototype)
+  const keys = Object.keys(value)
+  const hasNav = Object.hasOwn(value, 'officeNav')
+  ensure(keys.length === Object.keys(principalFields).length + (hasNav ? 1 : 0))
+  ensure(Object.entries(principalFields).every(([key, check]) => Object.hasOwn(value, key) && check(value[key])))
+  if (hasNav) officeNavShape(value.officeNav)
   ensure(value.issuedAt < value.expiresAt && value.pluginRoles.includes('member'))
   return value
 }
@@ -41,6 +48,8 @@ export function OfficePrincipalV1(value) {
 const event = { schemaVersion: literal(1), eventId: identifier, ...employee, occurredAt: timestamp }
 export const EmploymentRevocationEventV1 = shape({ ...event, eventType: literal('office.employment-revoked'),
   detectedAt: timestamp, reason: identifier })
+export const SessionRevocationEventV1 = shape({ ...event, eventType: literal('office.session-revoked'),
+  sessionVersion: natural, reason: identifier })
 const grant = shape({ ...event, ...plugin, roles: platformRoles,
   eventType: s => ['office.plugin-grant-revoked','office.plugin-grant-changed'].includes(s) })
 export function GrantChangeEventV1(value) {
@@ -62,7 +71,7 @@ export function SessionExchangeAssertionV1(value) {
   ensure(value.pluginRoles.includes('member') && value.exp > value.iat && value.exp - value.iat <= 30)
   return value
 }
-const eventProof = shape({ ...proof, aud: literal(eventAudience), path: s => [paths.grant, paths.revoke].includes(s) })
+const eventProof = shape({ ...proof, aud: literal(eventAudience), path: s => [paths.grant, paths.revoke, paths.sessionRevoke].includes(s) })
 const header = shape({ alg: literal('EdDSA'), kid: identifier })
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
 function decode(value) {

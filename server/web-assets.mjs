@@ -1,9 +1,36 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 // Production exposes ONLY the single official workbench shell and its 4 built assets.
+export const REQUIRED_LIVE_ASSETS = Object.freeze(['workbench.js', 'production.css', 'ops.css', 'common.css'])
 const assets = new Map()
-for (const asset of ['workbench.js', 'production.css', 'ops.css', 'common.css']) {
+for (const asset of REQUIRED_LIVE_ASSETS) {
   assets.set('/media/assets/original/' + asset, '../frontend/dist/live/' + asset)
+}
+
+export function verifyLiveAssets() {
+  try {
+    const html = readFileSync(new URL('../frontend/index.html', import.meta.url))
+    if (!html.length) return { ok: false, reason: 'EMPTY_INDEX_HTML' }
+    const manifest = JSON.parse(readFileSync(new URL('../frontend/dist/live/release-manifest.json', import.meta.url), 'utf8'))
+    if (!manifest || typeof manifest.version !== 'string' || !manifest.assets) {
+      return { ok: false, reason: 'INVALID_MANIFEST' }
+    }
+    for (const name of REQUIRED_LIVE_ASSETS) {
+      const entry = manifest.assets[name]
+      if (!entry || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0 || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+        return { ok: false, reason: 'MANIFEST_ENTRY_INVALID:' + name }
+      }
+      const data = readFileSync(new URL('../frontend/dist/live/' + name, import.meta.url))
+      const actual = createHash('sha256').update(data).digest('hex')
+      if (data.length !== entry.bytes || actual !== entry.sha256) {
+        return { ok: false, reason: 'ASSET_DIGEST_MISMATCH:' + name }
+      }
+    }
+    return { ok: true, version: manifest.version, commit: manifest.commit }
+  } catch (err) {
+    return { ok: false, reason: err?.code || 'ASSETS_MISSING' }
+  }
 }
 
 export function webAsset(path) {

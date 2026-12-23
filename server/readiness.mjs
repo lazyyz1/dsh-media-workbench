@@ -4,6 +4,7 @@ import { checkSchema, LATEST_SCHEMA_VERSION } from './db/migrate.mjs'
 import { authorityReady } from './auth/authorization.mjs'
 import { assertStorageAdapter } from './storage/storage-contract.mjs'
 import { protectedPages } from './feishu/kb-targets.mjs'
+import { verifyLiveAssets } from './web-assets.mjs'
 
 export function recoveryHeld({ recoveryHold,workRoot,stateDir }) {
   if (recoveryHold === true) return true
@@ -54,9 +55,10 @@ export function productionChecks({ config,mode,db,verifier,capabilities,storage 
   const requiredCapabilities = safe(() => (config.requiredCapabilities ?? []).every(k => capabilities[k]===true)
     && (!capabilities.storage || assertStorageAdapter(storage)))
   const authority = authorityReady(config,'media-api')
+  const webAssets = verifyLiveAssets().ok
   const recoveryHold = recoveryHeld(config)
-  const checks = { database,stateDir,verifier:!!verifier,authority,requiredCapabilities,recoveryHold,queue }
+  const checks = { database,stateDir,verifier:!!verifier,authority,requiredCapabilities,webAssets,recoveryHold,queue }
   checks.credentials = config.credentialsEnabled===true && credentialsReady(config,db)
-  const ready = (!config.credentialsEnabled || checks.credentials) && database && stateDir && !!verifier && authority && requiredCapabilities && !recoveryHold
+  const ready = (!config.credentialsEnabled || checks.credentials) && database && stateDir && !!verifier && authority && requiredCapabilities && webAssets && !recoveryHold
   return { status:ready ? 'ready' : 'unavailable',recoveryHold,checks }
 }

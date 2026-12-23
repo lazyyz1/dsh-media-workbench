@@ -28,7 +28,21 @@ async function reports(snapshot){
 let seq=0
 export async function refresh(){
   const ticket=++seq
-  const next=await api('/workbench/original')
+  let next
+  try{
+    next=await api('/workbench/original')
+  }catch(e){
+    if(e.status===403){
+      const me=await api('/me').catch(()=>null)
+      if(me?.onboardingPending){
+        const pending={onboardingPending:true,me,db:{cards:[],members:[],accounts:[]}}
+        if(ticket!==seq)return state
+        state=pending
+        return pending
+      }
+    }
+    throw e
+  }
   next.reports=await reports(next)
   next.db.cards.forEach(prepare)
   if(ticket!==seq)return state

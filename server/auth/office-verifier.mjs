@@ -1,5 +1,5 @@
 import { paths, trustedPublicKey, identifier, verifyJws, OfficePrincipalV1,
-  EmploymentRevocationEventV1, GrantChangeEventV1 } from '../../shared/contracts/office-identity-v1.mjs'
+  EmploymentRevocationEventV1, GrantChangeEventV1, SessionRevocationEventV1 } from '../../shared/contracts/office-identity-v1.mjs'
 
 export class ServiceError extends Error {
   constructor(status, code) {
@@ -37,6 +37,7 @@ export function createOfficeVerifier({ trustedExchangeKeys, trustedEventKeys }) 
           || ['sessionId','sessionVersion','grantVersion'].some(k => value[k] !== claims[k])
           || JSON.stringify(value.pluginRoles) !== JSON.stringify(claims.pluginRoles)) deny()
       } else if (path === paths.revoke) EmploymentRevocationEventV1(value)
+      else if (path === paths.sessionRevoke) SessionRevocationEventV1(value)
       else GrantChangeEventV1(value)
       if (claims.sub !== value.personId || claims.tenantId !== value.tenantId
         || claims.employmentEpoch !== value.employmentEpoch) deny()

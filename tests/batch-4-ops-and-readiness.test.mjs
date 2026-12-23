@@ -49,7 +49,7 @@ test('strict readiness fails closed without leaking configuration or data', asyn
     {requiredCapabilities:['storage']},{capabilities:{storage:true}},{recoveryHold:true}])
     assert.equal((await probe(change)).status,503)
   assert.deepEqual(await probe({}),{ status:200,credentials:false,database:true,stateDir:true,verifier:true,authority:true,
-    requiredCapabilities:true,recoveryHold:false,queue:{ pendingOutboxJobs:0,pendingWorkerJobs:0,
+    requiredCapabilities:true,webAssets:true,recoveryHold:false,queue:{ pendingOutboxJobs:0,pendingWorkerJobs:0,
       deadLetterJobs:0,unknownExternalOps:0,reconciliationAiJobs:0 } })
   writeFileSync(options.apiAuthorityFile,'invalid')
   assert.equal((await probe({})).authority,false)
