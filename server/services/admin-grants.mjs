@@ -8,7 +8,11 @@ const NO_FUNDS_ROLES = new Set(['shooter', 'editor', 'admin'])
 
 function requireGrantAdmin(db, actor) {
   const nav = navigationPolicy(db, actor)
-  allowed(nav.domainRoles.some(r => r === 'boss' || r === 'admin'))
+  if (nav.domainRoles.some(r => r === 'boss' || r === 'admin')) return
+  const p = db.prepare("SELECT plugin_roles FROM media_principals WHERE tenant_id=? AND person_id=? AND employment_status='active'")
+    .get(actor.tenantId, actor.personId)
+  const roles = p ? JSON.parse(p.plugin_roles || '[]') : []
+  allowed(Array.isArray(roles) && roles.includes('access_admin'))
 }
 
 export function listDomainGrants(ctx) {

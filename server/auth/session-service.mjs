@@ -49,7 +49,9 @@ function project(db, value, status, grantVersion, authzVersion, access, sessionV
     .run(...subject(value), value.employmentEpoch, grantVersion, authzVersion, status, roles(access), sessionVersion)
 }
 
-export function exchangeSession(request, { db, verifier, now = Date.now() }) {
+export function exchangeSession(request, { db, verifier, now = Date.now(), publicOrigin, sessionTtlMs,
+  autoProvisionDefaults = false, defaultProjectId = 'default', defaultBusinessLine = 'main',
+  defaultAccountId = 'default', issueTicket }) {
   const { claims, value: p } = verifier(request, paths.exchange, now)
   return transaction(db, () => {
     consume(db, claims)
@@ -64,13 +66,38 @@ export function exchangeSession(request, { db, verifier, now = Date.now() }) {
     else if (same && p.sessionVersion > old.session_version)
       db.prepare(`UPDATE media_sessions SET revoked_at=? WHERE ${owner} AND revoked_at IS NULL`).run(now, ...subject(p))
     project(db, p, 'active', p.grantVersion, authzVersion, p.pluginRoles, p.sessionVersion)
+    if (autoProvisionDefaults === true && p.pluginRoles.includes('member')) {
+      const hasRole = db.prepare(`SELECT 1 FROM media_role_grants WHERE tenant_id=? AND person_id=?
+        AND employment_epoch=? AND grant_version=? AND authz_version=? AND revoked_at IS NULL LIMIT 1`)
+        .get(...subject(p), p.employmentEpoch, p.grantVersion, authzVersion)
+      if (!hasRole) {
+        const isSuper = p.pluginRoles.includes('access_admin')
+        const defaultRoles = isSuper ? ['boss'] : ['shooter', 'editor']
+        const canFunds = isSuper ? 1 : 0
+        const insRole = db.prepare(`INSERT INTO media_role_grants(tenant_id,person_id,employment_epoch,grant_version,
+          authz_version,project_id,business_line,role,video_id,expires_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL)`)
+        for (const r of defaultRoles) {
+          insRole.run(...subject(p), p.employmentEpoch, p.grantVersion, authzVersion, defaultProjectId, defaultBusinessLine, r)
+        }
+        db.prepare(`INSERT INTO media_account_grants(tenant_id,person_id,employment_epoch,grant_version,
+          authz_version,project_id,business_line,account_id,can_view_funds,expires_at,revoked_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)`)
+          .run(...subject(p), p.employmentEpoch, p.grantVersion, authzVersion, defaultProjectId, defaultBusinessLine, defaultAccountId, canFunds)
+        audit(db, p, isSuper ? 'grant.default.super_admin' : 'grant.default.member', p.personId,
+          JSON.stringify({ roles: defaultRoles, canViewFunds: canFunds === 1, projectId: defaultProjectId }), now)
+      }
+    }
     const token = randomBytes(32).toString('base64url')
-    const expiresAt = Math.min(now + 60000, p.expiresAt * 1000)
+    const expiresAt = publicOrigin
+      ? now + (sessionTtlMs ?? 8 * 60 * 60 * 1000)
+      : Math.min(now + 60000, p.expiresAt * 1000)
     db.prepare(`INSERT INTO media_sessions(tenant_id,person_id,employment_epoch,grant_version,authz_version,
       session_version,session_id,token_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`)
       .run(...subject(p), p.employmentEpoch, p.grantVersion, authzVersion, p.sessionVersion, p.sessionId, sha256(token), expiresAt)
     audit(db, p, 'session.exchange', p.requestId, 'issued', now)
-    return { token, expiresAt, authzVersion }
+    const ssoTicket = publicOrigin && typeof issueTicket === 'function'
+      ? issueTicket({ token, expiresAt, tenantId: p.tenantId, personId: p.personId })
+      : undefined
+    return { token, expiresAt, authzVersion, ...(ssoTicket ? { ssoTicket } : {}) }
   })
 }
 

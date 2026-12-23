@@ -1,95 +1,66 @@
-# 新媒体工作台挂载说明（发给销售插件负责人）
+# 新媒体工作台接入方案 v2.1（已逐项闭环 5 项上线前风险）
 
-> **一句话目标**：麻烦你**只动公司大工作台（`dsh-sales-workbench`）的公共底座部分**，把「新媒体工作台」作为第 3 个插件挂进侧边栏和统一登录网关里。
-> **新媒体插件内部的功能、页面、AI复盘、飞书归档、原片存储，等你挂通入口后，我们自己回来独立迭代，不需要你改新媒体代码。**
-
----
-
-## 一、你需要做的边界（明确不碰销售业务）
-
-### ✅ 你只需要处理这 3 件公共底座的事
-1. **合入公共接入补丁**（本目录 `01-公共底座补丁-office-media-v2.patch`，已基于你最新 `origin/main` `162f517` 做好冲突消解并实测通过）：
-   - **零改动** `sales-inbox/modules/` 下任何销售业务代码；
-   - **零改动** 你的 V3.1 侧栏脚本 `deploy/linux/office-sidebar.mjs`；
-   - 完整保留你的 AI 军师流式压缩排除、客户归档进度、`coachKnowledge.stop()`、`triggerCustomerFacts`、`DSH_OFFICE_SIDEBAR_SUBMENU`；
-   - 默认开关是关闭的（`OFFICE_MEDIA_ENABLED=false`），未开开关时对线上销售/老板看板零影响。
-2. **配置公共网关与权限规则**（按老板最新拍板口径）：
-   - **侧边栏 3 插件**：`销售`（`0`）+ `老板看板`（`2`）+ `新媒体工作台`（`3`），点新媒体直接同域顶层跳转 `/media`（不嵌 iframe）。
-   - **新媒体部门免审批**：填上 `OFFICE_MEDIA_DEPARTMENT_IDS=<飞书新媒体部门ID>`，在职的新媒体部门成员无需逐人审批自动能进。
-   - **销售管理员 = 超级管理员**：开启 `OFFICE_MEDIA_SUPER_ADMIN_UNRESTRICTED=true`，超级管理员所有插件无限制；普通非新媒体销售完全看不到入口、访问 `/media` 返回 `403`。
-   - **纯新媒体员工**：登录后直跳 `/media`，**不会为其拉起个人 Harness 实例**，不占销售侧资源。
-3. **在宿主机上给新媒体留好对接端口并把 `dsh-media-api` 挂起来**：
-   - `office-gateway`（`127.0.0.1:3083`）把 `/media` 和 `/media/api/v1/*` 转发给新媒体独立进程 `dsh-media-api`（`127.0.0.1:3460`）。
-   - 具体密钥生成、Caddy 引入、systemd 挂载和验证命令全部整理在 `02-密钥与服务端挂载命令参考.md`，新媒体服务本身的 systemd 模板也放在 `03-新媒体服务部署模板/` 里方便你对照。
-
-### ❌ 这些不需要你管（等你挂通我们自己改）
-- 新媒体工作台内部业务逻辑、前端页面、拍剪/投流/海豚同步、DeepSeek 复盘、飞书目录写入（后续测试也会锁定在老板指定的 `99_历史归档` 测试子目录下，不碰正式表）、视频原片存储（COS）。
+> **致销售插件负责人**：感谢详细的 272 项回归和 5 项风险排查！我们已按你的建议和老板最新拍板口径，**逐项完成代码修复、新增专项自动化验收，并同步推上了两个独立分支**（仍未碰两仓 `main`）。
 
 ---
 
-## 二、本代码包目录一览
+## 一、5 项上线前风险逐条闭环情况
 
-```text
-发给同事-新媒体插件挂载包-2026-12-23/
-├── 00-先看这个-给同事的挂载说明.md          ← 本文件（分工边界与验收清单）
-├── 01-公共底座补丁-office-media-v2.patch    ← 直接打在 dsh-sales-workbench origin/main(162f517) 上
-├── 02-密钥与服务端挂载命令参考.md            ← 生成独立密钥、配 Caddy/systemd、3步冒烟与30秒回滚
-└── 03-新媒体服务部署模板/                    ← dsh-media-api/worker 的 systemd 与 env 模板参考
-```
+### 1. 首次上线重启窗口（约 8 秒短断）
+- **应对**：公共底座首次合入与重启（`dsh-sales-core` + `dsh-office-gateway`）安排在**非销售工作时段**（如晚 22:00 后或早 08:30 前）。
+- **上线后零打扰**：采用独立子域名直连 `127.0.0.1:3460` 后，后续新媒体前后端独立迭代**只需更新 `/opt/dsh-media-workbench` 并重启 `dsh-media-api`/`dsh-media-worker`，完全无需重启销售 Core 或办公网关，销售零中断**。
 
----
+### 2. 权限规则精确收敛（7 类身份全部按你的建议修齐并测通）
+已修改 `sales-inbox/core/external-grants.mjs` 与 `sales-inbox/core/office-api.mjs`，并在 `tests/office-external.test.mjs` 新增 7 类身份全矩阵单测：
 
-## 三、补丁改动清单（方便你 Code Review）
+| 员工身份 | 修复后行为 | 说明 |
+|---|---|---|
+| **销售超级管理员**（`roles.sales === 'admin'`） | ✅ 自动进入并可管理新媒体 | 唯一不受限制的超管口径 |
+| **分级销售管理员**（`roles.sales === 'manager'`） | ❌ 拒绝 | 保持现有销售体系不变 |
+| **普通销售**（`roles.sales === 'sales'`） | ❌ 拒绝 | 保持现有销售体系不变 |
+| **新媒体主部门员工**（`primaryDepartmentId` 匹配 + 同任期 + 24h 内新鲜缓存） | ✅ 免审批自动进入 | 登录时强制刷新飞书部门缓存 |
+| **兼职新媒体部门的销售**（主部门为销售） | ❌ 拒绝 | **仅认 `primaryDepartmentId`**；确需放行由销售超管单独授权 |
+| **独立公司管理员**（`company === 'admin'` 无 `sales === 'admin'`） | ❌ 不默认授予 | 彻底剥离，不再继承新媒体准入与管理权 |
+| **部门缓存过期（>24h）或复职任期不匹配（`epoch` 不一致）** | ❌ 严格拒绝 | 强校验 `cached.epoch === employmentEpoch` 与 `checkedAt` 有效期 |
 
-总共 23 个文件，分为 **12 个独立新增文件** + **11 个公共文件最小接入点**：
+### 3. 新媒体部门首次免审批登录即用（消除 `/media/api/v1/me` 403）
+已在 `dsh-media-workbench/server/auth/session-service.mjs` 与 `server/config.mjs` 补齐 `MEDIA_AUTO_PROVISION_DEFAULTS=true`：
+- **新媒体主部门员工首登**：自动初始化**不含财务数据**的基础拍剪岗位（`['shooter', 'editor']`，`can_view_funds = 0`），首登即返回 `200 OK` 可直接使用，且对资金/投流/管理接口严格返回 `403`（零财务数据泄露）。
+- **销售超级管理员首登**（`pluginRoles` 含 `access_admin`）：自动初始化 `boss` 角色 + 全权，可直接在页面内调整其他成员分工。
+- 已在 `dsh-media-workbench/tests/fused-audit-fixes.test.mjs` 完整端到端验证通过。
 
-### 1. 12 个独立新增文件（不影响任何原文件）
-- `sales-inbox/core/external-{grants,outbox,proof,web}.mjs`：外部插件准入（含部门免审/超管放行）、离职异步撤权队列、独立 Ed25519 验签、`/media` 网关代理
-- `deploy/linux/office-external-panels.mjs` + `deploy/linux/office-external-panel-client.js`：独立注册侧栏第 3 项「新媒体工作台」（`order: 3`），**不碰 `office-sidebar.mjs`**
-- `deploy/linux/caddy/office-media.Caddyfile` + `deploy/linux/config/office-media*.example`（3 个）
-- `tests/office-external.test.mjs` + `tests/office-media-joint.mjs`
+### 4. 浏览器同源彻底隔离：升级为独立子域名 `https://media.ipcontenthub.com`
+采纳你的建议，老板已拍板直接采用**独立子域名 + 统一飞书单点登录跳转**：
+- **交互流程（员工无感）**：
+  1. 员工在 `https://office.ipcontenthub.com` 侧边栏点击「新媒体工作台」（`order: 3`，零改动 `office-sidebar.mjs`），或纯新媒体员工在 `/office-login` 飞书登录后进入 `GET https://office.ipcontenthub.com/media`。
+  2. `office-gateway`（配 `OFFICE_MEDIA_PUBLIC_ORIGIN=https://media.ipcontenthub.com`）核验飞书会话并向 `127.0.0.1:3460/internal/media/v1/session-exchange` 签发一张 **30 秒一次性单次消费票据 `ssoTicket`**，直接 `302` 跳转至 `https://media.ipcontenthub.com/media/sso/consume?ticket=...`。
+  3. `dsh-media-api` 原子消费该票据（防重放），在 **`media.ipcontenthub.com` 独立域下签发 `HttpOnly; Secure; SameSite=Lax` 的 `media_session` Cookie**，后续所有页面与 `/media/api/v1/*` 请求由 Caddy 直连 `127.0.0.1:3460`，**不再经过 `office-gateway`**。
+- **彻底隔离收益**：
+  - 浏览器同源策略天然隔离 `media.ipcontenthub.com` 与 `office.ipcontenthub.com`，`sales_workbench` Cookie 绝不发往新媒体域；新媒体端写操作严格校检 `Origin === https://media.ipcontenthub.com` + `X-CSRF-Token`；
+  - 办公域拒绝 `/media/api/*`（返回 `404`）；
+  - 后续新媒体前端独立发版**无需销售侧做同源安全审查**。
+- 新媒体子域名 Caddy 配置已备好：`deploy/linux/caddy/media-subdomain.Caddyfile.example`。
 
-### 2. 11 个公共文件接入点
-| 文件 | 改动摘要 |
-|---|---|
-| `sales-inbox/plugins-registry.mjs` | 注册 `media` 外部插件条目，默认受开关控制 |
-| `sales-inbox/people.mjs` | 离职事务内加 1 行 `enqueueDeparture(...)` 写本地 outbox（零网络 IO） |
-| `sales-inbox/core/index.mjs` | 初始化 `externalGrants` / `externalDelivery`；保留 `coachKnowledge.stop()` 与 `triggerCustomerFacts` |
-| `sales-inbox/core/office-api.mjs` | 增加 `mediaPrincipal` / `authorityCheck` / 登出失效 / 超管权限调整接口 / 手机回跳安全校验 |
-| `sales-inbox/server.mjs` | 仅在 `OFFICE_MEDIA_ENABLED=true` 时开放 loopback 内部接口 `/internal/office/v1/media/principal` 和 `authority-check` |
-| `deploy/linux/office-gateway.mjs` | 接入 `prepareOfficeExternalPanels` 与 `.profile-stamp`；`harnessEnvironment` 保留 `DSH_OFFICE_SIDEBAR_SUBMENU` 并隔离媒体密钥；`/media` 提前路由；纯新媒体员工访问 `/` 直跳 `/media` 不起 Harness |
-| `deploy/linux/work-pulse-routes.mjs` | 编码路径防御正则补 `media` |
-| `deploy/linux/office-lobby.html` | `/media` 登录回跳安全路径校验 |
-| `deploy/linux/office-admin.html` | 给超管在员工列表行内增加「新媒体权限」微调按钮 |
-| `deploy/linux/caddy/Caddyfile` | 销售域名对 `/media* /healthz /readyz /internal*` 返回 404（保留 AI 军师 3 条压缩排除） |
-| `deploy/linux/caddy/hr.Caddyfile` | `@vpn` 内单行 `import office-media.Caddyfile`（保留 AI 军师压缩排除） |
-
----
-
-## 四、合入后的 3 步本地回归（我方已在 `origin/main @ 162f517` 实测 100% 通过）
-
-```bash
-# 1. 打补丁
-git checkout -b feat/integrate-media-plugin origin/main
-git apply --check 01-公共底座补丁-office-media-v2.patch
-git apply 01-公共底座补丁-office-media-v2.patch
-
-# 2. 原有构建与全量办公回归（我方实测：全部 check 通过 + 98/98 办公测试通过）
-node docs/frontend-handoff/verify.mjs --checks
-node scripts/build-client.mjs --check
-node scripts/build-mobile-client.mjs --check
-node scripts/build-boss-board-client.mjs --check
-node --test tests/*office*.test.mjs
-
-# 3. 如有拉取 dsh-media-workbench，可跑跨仓真实联调（我方实测 31/31 通过）
-MEDIA_TEST_ROOT=/path/to/dsh-media-workbench node --test tests/office-external.test.mjs tests/office-lobby.test.mjs tests/office-media-joint.mjs
-```
+### 5. 回滚拆分两层 + 零重启热熔断 + 资源与故障隔离
+- **一级应急止血（< 1 秒生效，零重启销售 Core / Gateway，销售 0 秒中断）**：
+  - 新增 `OFFICE_MEDIA_KILL_FILE=/run/dsh-office/media-disabled`（≤800ms 缓存刷新）。
+  - 执行 `sudo /opt/dsh-media-workbench/deploy/linux/rollback.sh --disable-media` 时：
+    1. 向 `/var/lib/dsh-media/runtime-control.json` 写入 `MEDIA_MASTER_ENABLED=false`（新媒体侧立即拒流）；
+    2. 调用 `/usr/local/sbin/office-media-disable` 写入 `/run/dsh-office/media-disabled` → **不重启销售 Core/Gateway**，1 秒内同步生效：`/media` 返回 `503`、清空 Gateway 缓存会话、停止 `office_external_outbox` 新写入、验证 `/office-healthz` 保持 `200`；
+    3. 停止 `dsh-media-worker` / `dsh-media-api` 并确认 `127.0.0.1:3460` 端口关闭。
+- **二级公共代码回退**：如需将 `dsh-sales-workbench` 的公共提交完整回退，单独按销售发版流程在维护窗执行 `git revert` 并重启 Core/Gateway，与一级应急停机解耦。
+- **宿主机资源与故障硬隔离**（见 `dsh-media-workbench/deploy/linux/`）：
+  - 独立系统用户 `dsh-media` + 独立 cgroup 切片 `dsh-media.slice`（总上限 `CPUQuota=150%`, `MemoryMax=3G`, `TasksMax=256`, `IOWeight=20`）；
+  - `dsh-media-api.service` / `dsh-media-worker.service` 各自 `Nice=15`, `CPUQuota=100%`, `MemoryMax=1536M`, `InaccessiblePaths=-/etc/dsh-sales -/var/lib/dsh-sales -/backup/dsh-sales`，物理无法读写销售任何文件与数据库。
 
 ---
 
-## 五、挂上去之后，麻烦回传 3 条信息给我们（我们回来接着改新媒体）
+## 二、最新 GitHub 分支与验收结果
 
-等你把公共底座和入口挂通后，把下面 3 条回发给老板，我们就能直接接着迭代新媒体功能、不再打扰销售线：
-1. **公网办公域名与端口确认**：确认公网访问地址（即 `MEDIA_OFFICE_ORIGIN`，如 `https://office.xxx.com`）以及 `dsh-media-api` 监听在 `127.0.0.1:3460`。
-2. **飞书新媒体部门 ID**：确认已填入 `OFFICE_MEDIA_DEPARTMENT_IDS`（顺便发我们一下，方便我们核对新媒体内部分工初始化）。
-3. **后续新媒体发版方式**：确认服务器 `/opt/dsh-media-workbench` 是拉取 `lazyyz1/dsh-media-workbench` 的 `main` 还是 `feat/media-v2` 分支（后续新媒体迭代只需更新 `/opt/dsh-media-workbench` 并重启 `dsh-media-api`/`dsh-media-worker`，完全不用动销售服务）。
+- **大工作台公共补丁分支**：`lazyyz1/dsh-sales-workbench` → `feat/office-external-plugin-media-v2`
+  - `docs/frontend-handoff/verify.mjs --checks`：通过
+  - `tests/office-external.test.mjs` + `office-lobby.test.mjs` + `office-media-joint.mjs`：**32 / 32 通过**
+  - `tests/*office*.test.mjs` 全量办公回归：**99 / 99 通过（0 失败）**
+- **新媒体独立服务分支**：`lazyyz1/dsh-media-workbench` → `feat/media-v2`（老板已为你开通只读权限）
+  - `node scripts/check.mjs`：202 模块 / 4 活资产通过
+  - 全量单测：**375 / 375 通过（0 失败）**

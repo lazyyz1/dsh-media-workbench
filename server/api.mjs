@@ -3,7 +3,7 @@ import { approvedDispatch } from './services/dossier-dispatch.mjs'
 import { productionChecks,recoveryHeld } from './readiness.mjs'
 import { webAsset,serveAsset } from './web-assets.mjs'
 import { createServer } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -13,7 +13,7 @@ import { checkSchema } from './db/migrate.mjs'
 import { paths, sha256, identifier } from '../shared/contracts/office-identity-v1.mjs'
 import { createOfficeVerifier, deny, ServiceError } from './auth/office-verifier.mjs'
 import { exchangeSession, applyEmploymentRevocation, applyGrantChange, audit } from './auth/session-service.mjs'
-import { createAuthorityClient, rejectSpoofed, requireAuthorized, localSession } from './auth/authorization.mjs'
+import { createAuthorityClient, extractMediaCookie, rejectSpoofed, requireAuthorized, localSession } from './auth/authorization.mjs'
 import { navigationPolicy, objectPolicy } from './auth/object-policy.mjs'
 import { matchWorkflow,workflow } from './routes/workflows.mjs'
 import { createPlaybackAccess } from './storage/playback-access.mjs'
@@ -93,7 +93,21 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const { host, port } = loadConfig({ MEDIA_HOST: config.host, MEDIA_PORT: config.port })
   const capabilities = Object.fromEntries(['storage', 'asr', 'ai', 'feishu']
     .map(key => [key, config.capabilities?.[key] === true]))
-  const { dbPath, stateDir, officeOrigin } = config
+  const { dbPath, stateDir, officeOrigin, publicOrigin } = config
+  const browserOrigin = publicOrigin ?? officeOrigin
+  const ssoTickets = new Map()
+  const issueTicket = ({ token, expiresAt, tenantId, personId }) => {
+    const now = Date.now()
+    for (const [k, v] of ssoTickets) if (v.until <= now) ssoTickets.delete(k)
+    if (ssoTickets.size >= 2048) ssoTickets.delete(ssoTickets.keys().next().value)
+    const ticket = randomBytes(32).toString('base64url')
+    ssoTickets.set(ticket, { token, expiresAt, tenantId, personId, until: now + 30_000 })
+    return ticket
+  }
+  const mediaCookieHeader = (token, maxAgeSec) => {
+    const secure = publicOrigin?.startsWith('https://') ? '; Secure' : ''
+    return `media_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`
+  }
   let storage = dependencies.storage
   if (!storage && capabilities.storage) {
     try { storage = config.createStorage?.() }
@@ -135,8 +149,14 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   const server = createServer(async (req, res) => {
     const path = req.url.split('?')[0]
     const method = req.method
-    function send(status, data) {
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    let subdomainCsrf
+    function send(status, data, extraHeaders = {}) {
+      res.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        ...(subdomainCsrf ? { 'x-csrf-token': subdomainCsrf } : {}),
+        ...extraHeaders,
+      })
       res.end(JSON.stringify(data))
     }
     try {
@@ -150,28 +170,91 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
         return send(ok ? 200 : 503, { service: 'media-api', status: live ? 'ok' : ok ? 'ready' : 'unavailable',
           mode, capabilities })
       }
+      if (publicOrigin && method === 'GET' && path === '/media/sso/consume') {
+        if (!db || !verifier || !ready() || recoveryHeld(config) || !readRuntimeControl().MEDIA_MASTER_ENABLED) {
+          return send(503, { error: 'MEDIA_DISABLED' })
+        }
+        const params = new URLSearchParams(req.url.includes('?') ? req.url.slice(req.url.indexOf('?') + 1) : '')
+        const ticket = params.get('ticket')
+        const entry = ticket && ssoTickets.get(ticket)
+        if (ticket) ssoTickets.delete(ticket)
+        if (!entry || entry.until <= Date.now() || entry.expiresAt <= Date.now()) {
+          if (officeOrigin) {
+            res.writeHead(302, { location: officeOrigin + '/media', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+            return res.end()
+          }
+          return send(401, { error: 'SSO_TICKET_INVALID' })
+        }
+        const maxAge = Math.max(1, Math.floor((entry.expiresAt - Date.now()) / 1000))
+        res.writeHead(302, {
+          location: '/media',
+          'set-cookie': mediaCookieHeader(entry.token, maxAge),
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        })
+        return res.end()
+      }
+      if (publicOrigin && ((method === 'GET' && path === '/media/logout') || (method === 'POST' && path === '/media/api/v1/logout'))) {
+        const cookieToken = extractMediaCookie(req.headers.cookie)
+        if (db && cookieToken) {
+          db.prepare('UPDATE media_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL')
+            .run(Date.now(), sha256(cookieToken))
+        }
+        const clearCookie = mediaCookieHeader('', 0)
+        if (method === 'GET' && officeOrigin) {
+          res.writeHead(302, { location: officeOrigin + '/office-logout', 'set-cookie': clearCookie, 'cache-control': 'no-store' })
+          return res.end()
+        }
+        return send(200, { ok: true }, { 'set-cookie': clearCookie })
+      }
       const internal = /^\/internal\/media\/v1(?:\/|$)/.test(path)
       const file = method==='GET' && webAsset(path)
       if (!file && !internal && !/^\/media\/api\/v1(?:\/|$)/.test(path)) return send(404, { error: 'not_found' })
       // Employment and grant revocations must still reach a frozen service.
       if (!internal && method!=='GET') requireWritable()
       if (!db || !verifier || !ready()) deny()
+      if (!internal && publicOrigin && !req.headers.authorization && req.headers.cookie) {
+        const cookieToken = extractMediaCookie(req.headers.cookie)
+        delete req.headers.cookie
+        if (cookieToken) {
+          req.headers.authorization = 'Bearer ' + cookieToken
+          subdomainCsrf = sha256(req.headers.authorization)
+        }
+      }
       rejectSpoofed(req.headers)
       if (internal) {
         const handler = services.get(req.url)
         const jws = req.headers['x-office-assertion']
         if (!handler || method !== 'POST' || !jws || req.headers.authorization || req.headers.origin) deny()
-        return send(200, handler({ method, path, jws, rawBody: await readBytes(req) }, { db, verifier }))
+        return send(200, handler({ method, path, jws, rawBody: await readBytes(req) }, {
+          db, verifier, publicOrigin,
+          sessionTtlMs: config.sessionTtlMs,
+          autoProvisionDefaults: config.autoProvisionDefaults === true,
+          defaultProjectId: config.defaultProjectId,
+          defaultBusinessLine: config.defaultBusinessLine,
+          defaultAccountId: config.defaultAccountId,
+          issueTicket,
+        }))
       }
       if (req.headers['x-office-assertion']) deny()
       if (file) {
-        const actor = localSession(req,db)
+        if (publicOrigin && !readRuntimeControl().MEDIA_MASTER_ENABLED) return send(503, { error: 'MEDIA_DISABLED' })
+        let actor
+        try { actor = localSession(req, db) }
+        catch (err) {
+          if (publicOrigin && officeOrigin && file.endsWith('.html')) {
+            res.writeHead(302, { location: officeOrigin + '/media', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+            return res.end()
+          }
+          throw err
+        }
         if (!objectPolicy(db,actor,{ scope:'web' }).allowedActions.includes('web.read')) deny(403,'FORBIDDEN')
-        return serveAsset(res,file)
+        return serveAsset(res,file, publicOrigin ? { csrf: subdomainCsrf, officeOrigin } : {})
       }
       const route = matchWorkflow(method,path)
       if (route) {
-        const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin,authorityClient,
+        const result = await workflow({ req,res,db,requireWritable,storage,playback,officeOrigin:browserOrigin,authorityClient,
           ruleReader:capabilities.feishu ? dependencies.ruleReader : undefined,
           archiveEnabled:dossierEnabled(),archiveRoot:dependencies.archiveRoot??config.workRoot,
           previewOffline:!config.production && dependencies.offline===true,
@@ -188,7 +271,7 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       let raw
       if (write) {
         localSession(req,db)
-        if (!officeOrigin || req.headers.origin !== officeOrigin
+        if (!browserOrigin || req.headers.origin !== browserOrigin
           || req.headers['x-csrf-token'] !== sha256(req.headers.authorization)) deny(403, 'INVALID_SOURCE')
         raw = await readBytes(req)
       }

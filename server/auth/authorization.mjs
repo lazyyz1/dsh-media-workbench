@@ -49,6 +49,14 @@ export function createAuthorityClient(config, service) {
   } }
 }
 
+export function extractMediaCookie(rawCookie) {
+  if (typeof rawCookie !== 'string' || !rawCookie) return null
+  const matches = rawCookie.split(';').map(part => part.trim()).filter(part => part.startsWith('media_session='))
+  if (matches.length !== 1) return null
+  const value = matches[0].slice('media_session='.length)
+  return /^[\w-]{43}$/.test(value) ? value : null
+}
+
 export function rejectSpoofed(headers) {
   if (Object.keys(headers).some(h => /^(cookie|forwarded|x-forwarded-.*|x-media-.*|x-office-identity|x-user-id|x-role|x-employment-epoch|x-service-token)$/i.test(h)))
     deny()

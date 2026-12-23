@@ -1,0 +1,80 @@
+# Independent subdomain Caddy block for https://media.ipcontenthub.com
+# Browser Same-Origin Policy completely isolates media.ipcontenthub.com from office.ipcontenthub.com.
+# All /media traffic proxies directly to dsh-media-api (127.0.0.1:3460) — independent of sales-core/office-gateway.
+{$DSH_MEDIA_DOMAIN:media.ipcontenthub.com} {
+	route {
+		encode zstd gzip
+		header Strict-Transport-Security "max-age=31536000"
+		header X-Content-Type-Options "nosniff"
+		header Referrer-Policy "no-referrer"
+
+		@private_media path /healthz /readyz /internal /internal/* /media/healthz /media/readyz /media/internal /media/internal/*
+		respond @private_media 404
+
+		@root {
+			method GET
+			path /
+		}
+		handle @root {
+			redir * /media 302
+		}
+
+		@part {
+			method PUT
+			path_regexp mediaPart ^/media/api/v1/uploads/sessions/[a-f0-9-]{36}/parts/[1-9][0-9]{0,4}/[a-f0-9-]{36}$
+		}
+		@text_2m {
+			method POST
+			path_regexp mediaText2m ^/media/api/v1/(?:videos/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/cuts/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/transcript|imports/ad-candidates)$
+		}
+		@text_512k {
+			method POST
+			path /media/api/v1/handoffs/batch
+		}
+		@text_256k {
+			method POST
+			path_regexp mediaText256k ^/media/api/v1/(?:videos(?:/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/(?:manuscripts|cuts/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/breakdown))?|remakes/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/spawn|imports/haitun/materials/observations)$
+		}
+		@text_64k {
+			method POST
+			path_regexp mediaText64k ^/media/api/v1/imports/haitun/(?:preview|confirm|observations)$
+		}
+		@small {
+			not {
+				method PUT
+				path_regexp mediaPartExcluded ^/media/api/v1/uploads/sessions/[a-f0-9-]{36}/parts/[1-9][0-9]{0,4}/[a-f0-9-]{36}$
+			}
+			not {
+				method POST
+				path_regexp mediaTextExcluded ^/media/api/v1/(?:videos(?:/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/(?:cuts/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/(?:transcript|breakdown)|manuscripts))?|imports/(?:ad-candidates|haitun/(?:preview|confirm|observations|materials/observations))|handoffs/batch|remakes/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/spawn)$
+			}
+		}
+		request_body @part {
+			max_size 16777216
+		}
+		request_body @text_2m {
+			max_size 2097152
+		}
+		request_body @text_512k {
+			max_size 524288
+		}
+		request_body @text_256k {
+			max_size 262144
+		}
+		request_body @text_64k {
+			max_size 65536
+		}
+		request_body @small {
+			max_size 16384
+		}
+
+		@media_public path /media /media/* /media/api/v1/*
+		handle @media_public {
+			reverse_proxy {$DSH_MEDIA_UPSTREAM:127.0.0.1:3460} {
+				header_up -Forwarded
+				header_up -X-Forwarded-*
+			}
+		}
+		respond 404
+	}
+}

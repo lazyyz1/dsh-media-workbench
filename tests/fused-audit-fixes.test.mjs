@@ -596,3 +596,138 @@ test('Stage 2-4A: 服务端素材同步、域权限管理、动态止血、7字�
   assert.equal(released.status, 'SETTLED')
   assert.equal(db.prepare('SELECT reserved_fen FROM project_budgets WHERE budget_month=?').get(monthOld).reserved_fen, 0)
 })
+
+test('Subdomain SSO (media.ipcontenthub.com) + 新媒体主部门首登免403默认拍剪岗位 + 超管自动老板全权', async t => {
+  const { generateKeyPairSync, sign } = await import('node:crypto')
+  const { openDatabase } = await import('../server/db/connection.mjs')
+  const { migrateDatabase } = await import('../server/db/migrate.mjs')
+  const { createMediaApiServer } = await import('../server/api.mjs')
+  const { loadConfig } = await import('../server/config.mjs')
+
+  const db = openDatabase(':memory:')
+  migrateDatabase(db)
+  t.after(() => db.close())
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const { publicKey: eventPub } = generateKeyPairSync('ed25519')
+  const pubPem = publicKey.export({ format: 'pem', type: 'spki' })
+  const eventPubPem = eventPub.export({ format: 'pem', type: 'spki' })
+  const publicOrigin = 'https://media.ipcontenthub.com'
+  const baseCfg = loadConfig({
+    MEDIA_PORT: '0',
+    MEDIA_OFFICE_ORIGIN: 'https://office.ipcontenthub.com',
+    MEDIA_PUBLIC_ORIGIN: publicOrigin,
+    MEDIA_AUTO_PROVISION_DEFAULTS: 'true',
+    MEDIA_DEFAULT_PROJECT_ID: 'proj-default',
+    MEDIA_DEFAULT_BUSINESS_LINE: 'line-main',
+    MEDIA_DEFAULT_ACCOUNT_ID: 'acc-default',
+    MEDIA_TRUSTED_EXCHANGE_KEYS_JSON: JSON.stringify({ 'exchange-01': pubPem }),
+    MEDIA_TRUSTED_EVENT_KEYS_JSON: JSON.stringify({ 'event-01': eventPubPem }),
+  })
+  const server = createMediaApiServer(baseCfg, {
+    db,
+    authorityClient: { checkAuthorization: async () => ({ status: 'VALID' }) },
+  })
+  await new Promise(r => server.start().once('listening', r))
+  t.after(() => new Promise(r => server.close(r)))
+  const baseUrl = 'http://127.0.0.1:' + server.address().port
+
+  const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64url')
+  const exchange = async (personId, pluginRoles) => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const body = JSON.stringify({
+      schemaVersion: 1, tenantId: 'test-t1', personId, employmentEpoch: 0,
+      employmentStatus: 'active', pluginId: 'media', grantVersion: 1, pluginRoles,
+      sessionId: 'sess-' + personId, sessionVersion: 1, issuedAt: nowSec, expiresAt: nowSec + 60,
+      requestId: 'req-' + personId + '-' + nowSec,
+    })
+    const input = encode({ alg: 'EdDSA', kid: 'exchange-01' }) + '.' + encode({
+      iss: 'dsh-office-platform', aud: 'dsh-media-api', pluginId: 'media',
+      tenantId: 'test-t1', sub: personId, employmentEpoch: 0, jti: 'jti-' + personId + '-' + Math.random(),
+      iat: nowSec, exp: nowSec + 30, method: 'POST', path: '/internal/media/v1/session-exchange',
+      bodySha256: sha256(body), sessionId: 'sess-' + personId, sessionVersion: 1, pluginRoles, grantVersion: 1,
+    })
+    const jws = input + '.' + sign(null, Buffer.from(input), privateKey).toString('base64url')
+    const res = await fetch(baseUrl + '/internal/media/v1/session-exchange', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-office-assertion': jws }, body,
+    })
+    assert.equal(res.status, 200)
+    return res.json()
+  }
+
+  // 1. Unauthenticated GET /media on subdomain redirects to officeOrigin/media for SSO
+  const anon = await fetch(baseUrl + '/media', { redirect: 'manual' })
+  assert.equal(anon.status, 302)
+  assert.equal(anon.headers.get('location'), 'https://office.ipcontenthub.com/media')
+
+  // 2. Brand-new New Media department employee (NO prior manual grants) logs in via single-use SSO ticket
+  const memberEx = await exchange('P-media-new', ['member'])
+  assert.ok(memberEx.ssoTicket)
+  const consume = await fetch(baseUrl + '/media/sso/consume?ticket=' + encodeURIComponent(memberEx.ssoTicket), { redirect: 'manual' })
+  assert.equal(consume.status, 302)
+  assert.equal(consume.headers.get('location'), '/media')
+  const setCookie = consume.headers.get('set-cookie')
+  assert.match(setCookie, /^media_session=[A-Za-z0-9_-]{43};.*HttpOnly; SameSite=Lax;.*Secure/)
+  const memberCookie = setCookie.split(';')[0]
+  // Single-use: replaying the same ticket fails
+  const replay = await fetch(baseUrl + '/media/sso/consume?ticket=' + encodeURIComponent(memberEx.ssoTicket), { redirect: 'manual' })
+  assert.equal(replay.status, 302)
+  assert.equal(replay.headers.get('location'), 'https://office.ipcontenthub.com/media')
+
+  // 3. HTML shell injects CSRF token and office-origin meta; /media/api/v1/me returns 200 (NOT 403!) with non-financial roles
+  const htmlRes = await fetch(baseUrl + '/media', { headers: { cookie: memberCookie } })
+  assert.equal(htmlRes.status, 200)
+  const html = await htmlRes.text()
+  assert.ok(!html.includes('__MEDIA_CSRF_TOKEN__'))
+  assert.ok(html.includes('<meta name="office-origin" content="https://office.ipcontenthub.com">'))
+  const meRes = await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: memberCookie } })
+  assert.equal(meRes.status, 200)
+  const me = await meRes.json()
+  assert.deepEqual(me.domainRoles, ['editor', 'shooter'])
+  assert.equal(me.canViewFunds, false)
+  assert.equal(me.desktopCapabilities.haitun, false)
+  // Financial & admin endpoints strictly forbidden for default media member
+  assert.equal((await fetch(baseUrl + '/media/api/v1/imports/ad-candidates', { headers: { cookie: memberCookie } })).status, 403)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/admin/grants', { headers: { cookie: memberCookie } })).status, 403)
+
+  // 4. Brand-new Sales Super Admin (access_admin) auto-bootstraps as boss with full fund/admin rights
+  const bossEx = await exchange('P-sales-super', ['member', 'access_admin'])
+  const bossConsume = await fetch(baseUrl + '/media/sso/consume?ticket=' + encodeURIComponent(bossEx.ssoTicket), { redirect: 'manual' })
+  const bossCookie = bossConsume.headers.get('set-cookie').split(';')[0]
+  const bossMeRes = await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: bossCookie } })
+  assert.equal(bossMeRes.status, 200)
+  const bossCsrf = bossMeRes.headers.get('x-csrf-token')
+  const bossMe = await bossMeRes.json()
+  assert.deepEqual(bossMe.domainRoles, ['boss'])
+  assert.equal(bossMe.canViewFunds, true)
+  const grantsRes = await fetch(baseUrl + '/media/api/v1/admin/grants', { headers: { cookie: bossCookie } })
+  assert.equal(grantsRes.status, 200)
+  // Cross-origin write from office.ipcontenthub.com rejected on media subdomain!
+  const badOriginWrite = await fetch(baseUrl + '/media/api/v1/admin/grants', {
+    method: 'POST',
+    headers: {
+      cookie: bossCookie, origin: 'https://office.ipcontenthub.com',
+      'content-type': 'application/json', 'x-csrf-token': bossCsrf, 'idempotency-key': 'k-bad-origin',
+    },
+    body: JSON.stringify({ personId: 'P-media-new', employmentEpoch: 0, grantVersion: 1, roles: [], accounts: [] }),
+  })
+  assert.equal(badOriginWrite.status, 403)
+  // Same-origin write from https://media.ipcontenthub.com succeeds!
+  const okOriginWrite = await fetch(baseUrl + '/media/api/v1/admin/grants', {
+    method: 'POST',
+    headers: {
+      cookie: bossCookie, origin: publicOrigin,
+      'content-type': 'application/json', 'x-csrf-token': bossCsrf, 'idempotency-key': 'k-ok-origin',
+    },
+    body: JSON.stringify({
+      personId: 'P-media-new', employmentEpoch: 0, grantVersion: 1,
+      roles: [{ projectId: 'proj-default', businessLine: 'line-main', role: 'ops' }],
+      accounts: [{ projectId: 'proj-default', businessLine: 'line-main', accountId: 'acc-default', canViewFunds: true }],
+    }),
+  })
+  assert.equal(okOriginWrite.status, 200)
+
+  // 5. Logout revokes subdomain session immediately
+  const logoutRes = await fetch(baseUrl + '/media/api/v1/logout', { method: 'POST', headers: { cookie: memberCookie } })
+  assert.equal(logoutRes.status, 200)
+  assert.equal((await fetch(baseUrl + '/media/api/v1/me', { headers: { cookie: memberCookie } })).status, 401)
+})

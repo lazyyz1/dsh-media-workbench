@@ -202,8 +202,8 @@ export function MediaNav({ db, me, active, demo=false, selectPage, reset, identi
                   <small>{me.name} · {roleLabel(me)}</small>
                   <button onClick={()=>location.reload()}>刷新工作台</button>
                   {location.pathname.startsWith('/media') && <>
-                    <button onClick={()=>{ toggle(false); location.assign('/') }}>切换到销售工作台</button>
-                    {me.boss && <button onClick={()=>{ toggle(false); location.assign('/boss-board') }}>切换到老板看板</button>}
+                    <button onClick={()=>{ toggle(false); const o=document.querySelector('meta[name="office-origin"]')?.content||''; location.assign(o+'/') }}>切换到销售工作台</button>
+                    {me.boss && <button onClick={()=>{ toggle(false); const o=document.querySelector('meta[name="office-origin"]')?.content||''; location.assign(o+'/boss-board') }}>切换到老板看板</button>}
                   </>}
                   {current().me.navigation.includes('rules')&&<button className="mn-setting" onClick={()=>page('rules')}><IconBook2 size={16}/>知识库与规则中心</button>}
                   {manages(me) && (

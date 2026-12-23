@@ -60,16 +60,28 @@ export function loadConfig(env = process.env) {
   for (const [key, suffix] of Object.entries({ dbPath: 'DB_PATH', stateDir: 'STATE_DIR', workRoot: 'WORK_ROOT',
     feishuSpaceId: 'FEISHU_SPACE_ID', feishuParentNodeToken: 'FEISHU_PARENT_NODE_TOKEN',
     apiAuthorityFile: 'API_AUTHORITY_FILE', workerAuthorityFile: 'WORKER_AUTHORITY_FILE',
-    authorityUrl: 'AUTHORITY_URL', officeOrigin: 'OFFICE_ORIGIN' })) {
+    authorityUrl: 'AUTHORITY_URL', officeOrigin: 'OFFICE_ORIGIN', publicOrigin: 'PUBLIC_ORIGIN' })) {
     const value = env['MEDIA_' + suffix]
     if (!value) continue
-    if (key === 'authorityUrl' || key === 'officeOrigin') {
+    if (key === 'authorityUrl' || key === 'officeOrigin' || key === 'publicOrigin') {
       const url = URL.parse(value)
       if (!url || url.username || url.password || url.hash || url.search
         || !(url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')
-        || key === 'officeOrigin' && url.origin !== value) throw new Error('Invalid MEDIA_' + suffix)
+        || (key === 'officeOrigin' || key === 'publicOrigin') && url.origin !== value) throw new Error('Invalid MEDIA_' + suffix)
     }
     config[key] = key === 'feishuSpaceId' ? spaceId(value) : value
+  }
+  if (env.MEDIA_AUTO_PROVISION_DEFAULTS !== undefined) {
+    if (!['true', 'false'].includes(env.MEDIA_AUTO_PROVISION_DEFAULTS)) throw new Error('Invalid MEDIA_AUTO_PROVISION_DEFAULTS')
+    config.autoProvisionDefaults = env.MEDIA_AUTO_PROVISION_DEFAULTS === 'true'
+  }
+  if (env.MEDIA_DEFAULT_PROJECT_ID) config.defaultProjectId = env.MEDIA_DEFAULT_PROJECT_ID
+  if (env.MEDIA_DEFAULT_BUSINESS_LINE) config.defaultBusinessLine = env.MEDIA_DEFAULT_BUSINESS_LINE
+  if (env.MEDIA_DEFAULT_ACCOUNT_ID) config.defaultAccountId = env.MEDIA_DEFAULT_ACCOUNT_ID
+  if (env.MEDIA_SESSION_TTL_MS !== undefined) {
+    const ttl = Number(env.MEDIA_SESSION_TTL_MS)
+    if (!Number.isSafeInteger(ttl) || ttl < 60_000 || ttl > 24 * 60 * 60 * 1000) throw new Error('Invalid MEDIA_SESSION_TTL_MS')
+    config.sessionTtlMs = ttl
   }
   for (const [key, suffix] of [['trustedExchangeKeys','EXCHANGE'], ['trustedEventKeys','EVENT']]) {
     const raw = env['MEDIA_TRUSTED_' + suffix + '_KEYS_JSON']

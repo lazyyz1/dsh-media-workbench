@@ -57,8 +57,9 @@ const tips = {
 }
 export const errorTip = (code,status)=>Object.hasOwn(tips,code) ? tips[code] :
   tips[status] ?? '操作未完成，请核对输入并刷新确认。'
+const officeOriginMeta = () => globalThis.document?.querySelector('meta[name="office-origin"]')?.content || ''
 export function createClient({fetcher=globalThis.fetch,meta=globalThis.document?.querySelector('meta[name="csrf-token"]'),
-  redirect=()=>location.assign('/office-login?next='+encodeURIComponent(location.pathname))}={}) {
+  redirect=()=>{ const o=officeOriginMeta(); location.assign(o ? o+'/media' : '/office-login?next='+encodeURIComponent(location.pathname)) }}={}) {
   let csrf = meta?.content,sequence=0,applied=0
   return async function request(path,{method='GET',body,key,signal}={}) {
     if (!/^\/[a-zA-Z0-9][\w./:-]*(?:\?destinationId=\w+)?$/.test(path) || path.includes('..')) throw Error('请求路径无效')
