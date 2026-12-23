@@ -1,4 +1,5 @@
 export const SPACE_ID = '7718387669654310088'
+export const APPROVED_TEST_ARCHIVE_NODE = 'NFufwaN3RiBDfEkj7hpcdZm5nsc'
 export const FULL = 'company_internal_full_v1'
 export const SAFE = 'employee_safe_v1'
 export const LAYOUT = 'v2.4-benchmark'
@@ -73,6 +74,21 @@ export function validateIsolation(registration) {
     throw new ProtectedResourceError()
   return { spaceId: space,parentNodeToken,parentObjectToken,archiveNodeToken,
     destinationId: 'isolated',aclPolicyVersion: 'isolated-v1',projectionPolicy: registration.projectionPolicy ?? FULL }
+}
+
+export function resolveTableTarget(targetId,isolation) {
+  if (!['03','06'].includes(targetId)) throw new ProtectedResourceError()
+  const base = tables[targetId]
+  const override = isolation?.tables?.[targetId]
+  if (override) {
+    const { baseToken,tableId } = override
+    assertWritable(null,baseToken,tableId)
+    if (!validId(baseToken) || !validId(tableId) || production.has(baseToken) || production.has(tableId))
+      throw new ProtectedResourceError()
+    return Object.freeze({ targetId,baseToken,tableId,fields: base.fields,isolated: true })
+  }
+  if (isolation?.strictTables === true) throw new ProtectedResourceError()
+  return base
 }
 
 export function validateTarget(db,target,videoId,policy,isolation) {

@@ -4,7 +4,7 @@ import { activeTranscript,asset,currentCut,paidScope,readImage } from '../server
 import { policyData,transcriptFor } from '../server/ai/tasks.mjs'
 import { audit } from '../server/auth/session-service.mjs'
 import { objectPolicy } from '../server/auth/object-policy.mjs'
-import { directories,FULL,validateIsolation,tables } from '../server/feishu/kb-targets.mjs'
+import { directories,FULL,resolveTableTarget,validateIsolation } from '../server/feishu/kb-targets.mjs'
 import { syncDossierToFeishu as syncVideoDossier } from '../server/feishu/dossier-sync.mjs'
 import { syncBitableRecord } from '../server/feishu/bitable-sync.mjs'
 import { conflict,found,integer } from '../server/services/workflow.mjs'
@@ -158,7 +158,7 @@ export function createDossierPipeline(options) {
       if (linked) {
         const {card,ledgers} = projection(db,job,input)
         for(const targetId of ledgers.length ? ['03','06'] : ['03']){
-          const target=tables[targetId]
+          const target=resolveTableTarget(targetId,isolation)
           await authorizeTable(authorize,{tenantId,videoId,target,action:'bitable.sync',version:input.projectionVersion,projectionPolicy:FULL})
           await validateFields(client,target,schemas[targetId])
         }
@@ -215,7 +215,7 @@ export function createDossierPipeline(options) {
         stage = 'table'+targetId
         await checkpoint()
         const response = await syncBitableRecord({ ...shared,tenantId,targetId,schema:schemas[targetId],
-          source:{ ...common,...fields } })
+          isolation,source:{ ...common,...fields } })
         record(stage,response.status)
         conflict(response.status==='confirmed','TABLE_INCOMPLETE')
       }

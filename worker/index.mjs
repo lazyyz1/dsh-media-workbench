@@ -4,6 +4,8 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { loadConfig } from '../server/config.mjs'
 import { recoveryHeld } from '../server/readiness.mjs'
+import { readRuntimeControl } from '../server/runtime/runtime-control.mjs'
+import { writeWorkerHeartbeat } from '../server/runtime/worker-heartbeat.mjs'
 import { authorityReady,createAuthorityClient } from '../server/auth/authorization.mjs'
 import { openDatabase } from '../server/db/connection.mjs'
 import { checkSchema } from '../server/db/migrate.mjs'
@@ -40,8 +42,11 @@ function dossierHandlers({db,config,dossier,authorityClient}) {
 
 export function createMediaWorker(config = loadConfig(), dependencies = {}) {
   const options = { ...config,...dependencies,config }
-  const blocked = () => recoveryHeld(config) || !!dependencies.dossier && recoveryHeld(dependencies.dossier) || config.production===true &&
-    (!options.db?.isOpen || !authorityReady(config,'media-worker'))
+  const blocked = () => {
+    const ctrl = readRuntimeControl()
+    return !ctrl.MEDIA_MASTER_ENABLED || recoveryHeld(config) || !!dependencies.dossier && recoveryHeld(dependencies.dossier) ||
+      config.production===true && (!options.db?.isOpen || !authorityReady(config,'media-worker'))
+  }
   const enabled = options.consumerEnabled===true && !!options.db && !blocked()
   const linked = enabled && !!dependencies.dossier
   if (linked) {
@@ -50,7 +55,30 @@ export function createMediaWorker(config = loadConfig(), dependencies = {}) {
   }
   if (enabled && !Object.keys(options.handlers ?? {}).length) throw new Error('MISSING_HANDLERS')
   let running = false
-  let activeJobs = 0, loop, controller
+  let activeJobs = 0, loop, controller, lastBeat = 0
+  const emitHeartbeat = (force = false) => {
+    if (!config.stateDir || (!config.production && options.writeHeartbeat !== true)) return
+    const now = Date.now()
+    if (!force && now - lastBeat < 5000) return
+    lastBeat = now
+    const ctrl = readRuntimeControl()
+    const frozen = blocked()
+    try {
+      writeWorkerHeartbeat(config.stateDir, {
+        updatedAt: now,
+        registeredHandlers: running && !frozen ? Object.keys(options.handlers ?? {}) : [],
+        workerVersion: '0.2.0',
+        adapters: {
+          cos: config.capabilities?.storage === true,
+          ai: config.capabilities?.ai === true && dependencies.dossier?.ai?.enabled === true && ctrl.MEDIA_AI_ENABLED,
+          feishu: config.capabilities?.feishu === true && !!dependencies.dossier?.client && ctrl.MEDIA_FEISHU_WRITE_ENABLED,
+          asr: config.capabilities?.asr === true && dependencies.dossier?.asr?.enabled === true,
+        },
+        billingReady: typeof dependencies.dossier?.readCharge === 'function',
+        recoveryHold: recoveryHeld(config) || !ctrl.MEDIA_MASTER_ENABLED,
+      })
+    } catch { /* ignore transient filesystem errors during shutdown */ }
+  }
   function status() {
     const frozen = blocked()
     return { running,state:running ? frozen ? 'blocked' : activeJobs ? 'busy' : 'idle' : 'stopped',
@@ -59,21 +87,27 @@ export function createMediaWorker(config = loadConfig(), dependencies = {}) {
   }
   async function poll(signal) {
     while (!signal.aborted) {
+      emitHeartbeat()
       try {
         if (!blocked()) await runOnce({ ...options,blocked,onClaim:() => { activeJobs = 1 } })
       } catch {
         options.onError?.('CONSUMER_UNAVAILABLE')
       } finally { activeJobs = 0 }
+      emitHeartbeat()
       if (!signal.aborted) await sleep(Math.max(10,options.pollMs ?? 1000),undefined,{ signal })
         .catch(error => { if (error.name!=='AbortError') throw error })
     }
   }
   return Object.freeze({
     status,
-    dossierAvailable:() => linked && running && !blocked() && options.db.isOpen,
+    dossierAvailable:() => {
+      const ctrl = readRuntimeControl()
+      return linked && running && !blocked() && ctrl.MEDIA_AI_ENABLED && ctrl.MEDIA_FEISHU_WRITE_ENABLED && options.db.isOpen
+    },
     start() {
       if (running || loop) return status()
       running = true
+      emitHeartbeat(true)
       if (enabled) {
         controller = new AbortController()
         loop = poll(controller.signal)
@@ -85,6 +119,7 @@ export function createMediaWorker(config = loadConfig(), dependencies = {}) {
       controller?.abort()
       await loop
       loop = undefined
+      emitHeartbeat(true)
       return status()
     },
   })

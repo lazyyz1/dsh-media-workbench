@@ -8,7 +8,7 @@ import { requirePng } from './rasterizer.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { inspectDoc } from './document-state.mjs'
-import { assertPayloadWritable,assertWritable,ProtectedResourceError,spaceId,tables } from './kb-targets.mjs'
+import { assertPayloadWritable,assertWritable,ProtectedResourceError,resolveTableTarget,spaceId } from './kb-targets.mjs'
 
 const guards = new AsyncLocalStorage()
 export const guardedWrites = (check,fn) => guards.run(check,fn)
@@ -72,7 +72,7 @@ function unwrap(result) {
   return result
 }
 
-function dossierClient(transport,{ db,scheduler = processQueue }) {
+function dossierClient(transport,{ db,scheduler = processQueue,isolation }) {
   const images = new Map()
   const imageOwner = (key,block) => {
     if (!key || !images.get(key)?.has(block)) throw new ProtectedResourceError()
@@ -90,7 +90,7 @@ function dossierClient(transport,{ db,scheduler = processQueue }) {
   const tablePath = target => '/bitable/v1/apps/'+id(target.baseToken)+'/tables/'+id(target.tableId)
   function recordWrite(target,fields,recordId,token) {
     const { baseToken,tableId,targetId } = target
-    const spec = tables[targetId]
+    const spec = resolveTableTarget(targetId,isolation)
     fields = structuredClone(fields)
     if (!['03','06'].includes(targetId) || baseToken !== spec.baseToken || tableId !== spec.tableId ||
       Object.keys(fields).some(k => !spec.fields.includes(k) || k === '投放复盘备注')) throw new ProtectedResourceError()
@@ -220,7 +220,7 @@ function dossierClient(transport,{ db,scheduler = processQueue }) {
 }
 
 // The deployment supplies the trusted HTTPS origin. No production host is embedded.
-export function createFeishuOpenApiClient({ appId, appSecret, db,scheduler,fetchImpl = globalThis.fetch,
+export function createFeishuOpenApiClient({ appId, appSecret, db,scheduler,isolation,fetchImpl = globalThis.fetch,
   origin = process.env.MEDIA_FEISHU_API_ORIGIN }) {
   if (!appId || !appSecret) invalid()
   if (!origin && fetchImpl !== globalThis.fetch) origin = 'https://example.invalid'
@@ -261,11 +261,11 @@ export function createFeishuOpenApiClient({ appId, appSecret, db,scheduler,fetch
     }
     const query = new URLSearchParams(params).toString()
     return unwrap(await send(path + (query ? '?' + query : ''),{ method, headers, body: payload }))
-  },{ db,scheduler })
+  },{ db,scheduler,isolation })
 }
 
 export function createLarkCliFeishuClient({ cliPath = process.platform === 'win32' ? 'lark-cli.cmd' : 'lark-cli',
-  identity = 'user',db,scheduler, execFileImpl = promisify(execFile), tempRoot = tmpdir() } = {}) {
+  identity = 'user',db,scheduler,isolation, execFileImpl = promisify(execFile), tempRoot = tmpdir() } = {}) {
   if (!['user','bot'].includes(identity) || !/^[\w .:\\/-]+$/.test(cliPath)) invalid()
   return dossierClient(async (method,path,params,body,file) => {
     const cwd = mkdtempSync(join(tempRoot,'media-cli-'))
@@ -288,5 +288,5 @@ export function createLarkCliFeishuClient({ cliPath = process.platform === 'win3
         { cwd, windowsHide: true, windowsVerbatimArguments: shim, timeout: 30000, maxBuffer: 16*1024*1024 })
       return unwrap(JSON.parse(stdout))
     } finally { rmSync(cwd,{ recursive: true, force: true, maxRetries: 3 }) }
-  },{ db,scheduler })
+  },{ db,scheduler,isolation })
 }

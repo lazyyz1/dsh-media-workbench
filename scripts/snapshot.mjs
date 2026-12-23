@@ -21,7 +21,7 @@ export const json = value => JSON.stringify(value,null,2)+'\n'
 
 export function inspectDatabase(db) {
   // checkSchema also verifies all DDL and the contiguous 001..LATEST migration history.
-  ensure(checkSchema(db) && LATEST_SCHEMA_VERSION>=5 && protectionIntact(db),'DATABASE_MISMATCH')
+  ensure(checkSchema(db) && LATEST_SCHEMA_VERSION>=6 && protectionIntact(db),'DATABASE_MISMATCH')
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
   const counts = {}
   for (const {name} of tables) {

@@ -423,3 +423,176 @@ test('N1b: 海豚精准回执匹配支持一键 autoConfirm 直接入账', async
   assert.equal(res.needsReview, 0)
   assert.equal(res.snapshots[0].stagingStatus, 'confirmed')
 })
+
+test('Stage 2-4A: 服务端素材同步、域权限管理、动态止血、7字段心跳与三层飞书表隔离', async t => {
+  const { request, db } = await setupPublishedVideo(t)
+  const { writeFileSync, mkdtempSync, rmSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { readRuntimeControl, clearRuntimeControlCache, CONTROL_FLAGS } = await import('../server/runtime/runtime-control.mjs')
+  const { writeWorkerHeartbeat, readWorkerHeartbeat } = await import('../server/runtime/worker-heartbeat.mjs')
+  const { resolveTableTarget, APPROVED_TEST_ARCHIVE_NODE } = await import('../server/feishu/kb-targets.mjs')
+  const { syncBitableRecord } = await import('../server/feishu/bitable-sync.mjs')
+  const { createCostLedger, UNLIMITED_BUDGET_FEN } = await import('../server/ai/cost-ledger.mjs')
+
+  assert.equal(APPROVED_TEST_ARCHIVE_NODE, 'NFufwaN3RiBDfEkj7hpcdZm5nsc')
+  assert.equal(UNLIMITED_BUDGET_FEN, 9007199254740991)
+
+  // 1. Server-side Haitun materials read / observe / decision (exact ieh5:materials:v1 contract)
+  const planA = '199987654321098766_1'
+  const planB = '199987654321098766_2'
+  const ws = Date.parse(day + 'T00:00:00+08:00')
+  const adImport = await request('/imports/ad-candidates', {
+    sourceKind: 'haitun_excel',
+    rows: [
+      { videoId, platform: 'wechat_channels', accountId: 'wx-acc', planId: planA, businessDate: day, attributionLevel: 'exact_video', windowKind: 'daily', windowStart: ws, windowEnd: ws + 86400000, totalPlays: 200, paidPlays: 150, organicPlays: null, clickUsers: 10, clickTimes: 11, platformAddUsers: 2, platformAddTimes: 2, cashSpendFen: 1000, wechatBeansFen: 0, wechatBeansQty: 0, emptySpendFen: 100 },
+      { videoId, platform: 'wechat_channels', accountId: 'wx-acc', planId: planB, businessDate: day, attributionLevel: 'exact_video', windowKind: 'daily', windowStart: ws, windowEnd: ws + 86400000, totalPlays: 300, paidPlays: 220, organicPlays: null, clickUsers: 14, clickTimes: 16, platformAddUsers: 3, platformAddTimes: 3, cashSpendFen: 1200, wechatBeansFen: 0, wechatBeansQty: 0, emptySpendFen: 50 },
+    ],
+  }, 200, 'review')
+  for (const s of adImport.snapshots) await request('/imports/ad-candidates/' + s.snapshotId + '/confirm', {}, 200, 'review')
+
+  const matReport = {
+    source: 'ieh5:materials:v1',
+    basis: '创建时间',
+    day: '2026-12-20',
+    through: '2026-12-22',
+    capturedAt: '2026-12-22T12:00:00.000Z',
+    rows: [{
+      info: '示例视频标题 2026-12-20 10:00:00',
+      publishedAt: '2026-12-20 10:00:00',
+      spendFen: 2200, idleFen: 150, views: 500, clicks: 27, people: 24, shares: 5, planCount: 2,
+      plans: [
+        { planId: planA, spendFen: 1000, idleFen: 100, people: 10, clicks: 11, adds: 2, addTimes: 2, created: '2026-12-21 10:00', start: '2026-12-21 10:05', end: '2026-12-21 18:00' },
+        { planId: planB, spendFen: 1200, idleFen: 50, people: 14, clicks: 16, adds: 3, addTimes: 3, created: '2026-12-22 10:00', start: '2026-12-22 10:05', end: null },
+      ],
+    }],
+  }
+  const obsRes = await request('/imports/haitun/materials/observations', { report: matReport }, 200, 'review')
+  assert.equal(obsRes.duplicate, false)
+  const readRes = await request('/imports/haitun/materials', undefined, 200, 'review')
+  assert.equal(readRes.rows.length, 1)
+  assert.equal(readRes.items.length, 1)
+  const decRes = await request('/imports/haitun/materials', {
+    idOfVideo: videoId, action: 'prepare', revision: readRes.items[0].history.revision,
+    sourceId: planA, targetId: planB, reason: 'waste', change: 'window', note: '晚间重投测试', goal: 'cost',
+  }, 200, 'review')
+  assert.equal(decRes.action, 'prepare')
+  // Shooter cannot read materials
+  await request('/imports/haitun/materials', undefined, 403, 'shoot')
+
+  // 2. Admin grants CRUD & shooter/editor financial conflict guard
+  const grantsList = await request('/admin/grants', undefined, 200, 'review')
+  assert.ok(grantsList.principals.length >= 1)
+  const shootPrincipal = grantsList.principals.find(p => p.personId === 'shoot')
+  assert.ok(shootPrincipal)
+  // Non-boss (shoot) rejected
+  await request('/admin/grants', undefined, 403, 'shoot')
+  // Conflicting shooter + canViewFunds rejected with 409 FUNDS_ROLE_CONFLICT
+  await request('/admin/grants', {
+    personId: 'shoot', employmentEpoch: shootPrincipal.employmentEpoch, grantVersion: shootPrincipal.grantVersion,
+    roles: [{ projectId: 'project', businessLine: 'line', role: 'shooter' }],
+    accounts: [{ projectId: 'project', businessLine: 'line', accountId: 'account', canViewFunds: true }],
+  }, 409, 'review')
+  // Valid grant update succeeds and bumps authz_version
+  const beforeAuthz = shootPrincipal.authzVersion
+  const savedGrant = await request('/admin/grants', {
+    personId: 'shoot', employmentEpoch: shootPrincipal.employmentEpoch, grantVersion: shootPrincipal.grantVersion,
+    roles: [{ projectId: 'project', businessLine: 'line', role: 'shooter' }, { projectId: 'project', businessLine: 'line', role: 'editor' }],
+    accounts: [{ projectId: 'project', businessLine: 'line', accountId: 'account', canViewFunds: false }],
+  }, 200, 'review')
+  assert.equal(savedGrant.authzVersion, beforeAuthz + 1)
+
+  // 3. Worker 7-field heartbeat & TTL expiration
+  const tmp = mkdtempSync(join(tmpdir(), 'media-stage4-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  writeWorkerHeartbeat(tmp, {
+    updatedAt: 1000,
+    registeredHandlers: ['media.process', 'dossier.sync'],
+    workerVersion: '0.2.0',
+    adapters: { cos: false, ai: true, feishu: true, asr: false },
+    billingReady: true,
+    recoveryHold: false,
+  })
+  assert.equal(readWorkerHeartbeat(tmp, { now: 5000 }).dossierReady, true)
+  const staleHb = readWorkerHeartbeat(tmp, { now: 25000 })
+  assert.equal(staleHb.alive, false)
+  assert.equal(staleHb.reason, 'STALE')
+
+  // 4. Dynamic kill-switch MEDIA_CONTROL_FILE (including fail-closed on malformed JSON)
+  const ctrlFile = join(tmp, 'control.json')
+  const prevCtrlEnv = process.env.MEDIA_CONTROL_FILE
+  process.env.MEDIA_CONTROL_FILE = ctrlFile
+  t.after(() => {
+    if (prevCtrlEnv === undefined) delete process.env.MEDIA_CONTROL_FILE
+    else process.env.MEDIA_CONTROL_FILE = prevCtrlEnv
+    clearRuntimeControlCache()
+  })
+  writeFileSync(ctrlFile, JSON.stringify({ MEDIA_MASTER_ENABLED: false }))
+  clearRuntimeControlCache()
+  assert.equal(readRuntimeControl(ctrlFile, 0).MEDIA_MASTER_ENABLED, false)
+  await request('/admin/grants', undefined, 503, 'review')
+  writeFileSync(ctrlFile, '{bad-json')
+  clearRuntimeControlCache()
+  assert.equal(readRuntimeControl(ctrlFile, 0).MEDIA_MASTER_ENABLED, false)
+  writeFileSync(ctrlFile, JSON.stringify(Object.fromEntries(CONTROL_FLAGS.map(k => [k, true]))))
+  clearRuntimeControlCache()
+  await request('/admin/grants', undefined, 200, 'review')
+
+  // 5. Feishu 3-layer bitable isolation (refuses production tokens inside isolation, isolates DB bindings)
+  assert.throws(() => resolveTableTarget('03', { tables: { '03': { baseToken: 'VRc0bL9p2aUNwks906xc85uPnoc', tableId: 'tblIso1' } } }), /Protected/)
+  assert.throws(() => resolveTableTarget('03', { strictTables: true }), /Protected/)
+  const isoSpec = resolveTableTarget('03', { tables: { '03': { baseToken: 'baseIsoTest03', tableId: 'tblIsoTest03' } } })
+  assert.equal(isoSpec.isolated, true)
+  const typeOf = name => name === '发布日期' ? 5 : name === '总播放量' ? 2 : name.includes('链接') || name.includes('索引') ? 15 : 1
+  const schema03 = isoSpec.fields.map(field_name => ({ field_name, type: typeOf(field_name) }))
+  const rows = []
+  const fakeBitable = {
+    listFields: async () => schema03,
+    listRecords: async () => rows,
+    createRecord: async (_t, fields) => {
+      const rec = { record_id: 'rec_iso_1', fields: structuredClone(fields) }
+      rows.push(rec)
+      return rec
+    },
+    updateRecord: async (_t, id, fields) => {
+      const rec = rows.find(r => r.record_id === id)
+      rec.fields = structuredClone(fields)
+      return rec
+    },
+  }
+  const synced = await syncBitableRecord({
+    db, client: fakeBitable, tenantId: 'test-a', targetId: '03', schema: schema03,
+    assertAuthorized: () => true, approvedOrigins: ['https://example.invalid'],
+    isolation: { tables: { '03': { baseToken: 'baseIsoTest03', tableId: 'tblIsoTest03' } } },
+    source: {
+      videoId, version: 1, businessDate: day, publishDate: null,
+      ip: '段总', lineAccount: 'line · account', topic: '测试', traffic: '自然流',
+      rating: 'A', totalPlays: 10, engagement: '1/1', videoUrl: null,
+      dossierUrl: 'https://example.invalid/doc', assetIndex: null, tags: '测试',
+      reviewStatus: '待复核', verdict: '清晰',
+    },
+  })
+  assert.equal(synced.recordId, 'rec_iso_1')
+  const binding = db.prepare("SELECT business_key FROM bitable_record_bindings WHERE record_id='rec_iso_1'").get()
+  assert.ok(binding.business_key.startsWith('iso:baseIsoTest03:tblIsoTest03:'))
+
+  // 6. Cross-month expired reservation release
+  const monthOld = '2026-11'
+  const clockNov = () => Date.parse('2026-11-30T23:59:00+08:00')
+  const clockDec = () => Date.parse('2026-12-01T00:01:00+08:00')
+  db.prepare("INSERT OR IGNORE INTO project_budgets VALUES('test-a','project',?,1000,0,0,1,1,1)").run(monthOld)
+  const actor = db.prepare("SELECT person_id,employment_epoch,grant_version,authz_version FROM media_principals WHERE person_id='review'").get()
+  const vRow = db.prepare("SELECT version FROM videos WHERE video_id=?").get(videoId)
+  db.prepare(`INSERT INTO ai_jobs(tenant_id,ai_job_id,project_id,budget_month,video_id,person_id,employment_epoch,
+    grant_version,authz_version,video_version,idempotency_key,job_kind,provider,model_version,approved_by_person_id,
+    approved_at,estimated_fen,approved_limit_fen,input_sha256,status,version,created_at,updated_at)
+    VALUES('test-a','ai-exp-1','project',?,?,?, ?,?,?,?,'k-exp','ai','deepseek','deepseek-flash',?,1,120,120,?,'APPROVED',1,1,1)`)
+    .run(monthOld, videoId, actor.person_id, actor.employment_epoch, actor.grant_version, actor.authz_version, vRow.version, actor.person_id, sha256('exp'))
+  const ledgerNov = createCostLedger(db, 'test-a', clockNov)
+  ledgerNov.reserve('ai-exp-1')
+  assert.equal(db.prepare('SELECT reserved_fen FROM project_budgets WHERE budget_month=?').get(monthOld).reserved_fen, 120)
+  const ledgerDec = createCostLedger(db, 'test-a', clockDec)
+  const released = ledgerDec.releaseExpiredMonth('ai-exp-1')
+  assert.equal(released.status, 'SETTLED')
+  assert.equal(db.prepare('SELECT reserved_fen FROM project_budgets WHERE budget_month=?').get(monthOld).reserved_fen, 0)
+})

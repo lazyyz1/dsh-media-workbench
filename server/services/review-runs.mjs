@@ -3,7 +3,7 @@ import { sha256 } from '../../shared/contracts/office-identity-v1.mjs'
 import { audit } from '../auth/session-service.mjs'
 import { approvePipeline, rules } from '../ai/approvals.mjs'
 import { activeTranscript, currentCut } from '../ai/evidence.mjs'
-import { budgetMonth } from '../ai/cost-ledger.mjs'
+import { UNLIMITED_BUDGET_FEN, budgetMonth } from '../ai/cost-ledger.mjs'
 import { estimateRunBills } from '../ai/pricing-policy.mjs'
 import { archiveState, options as archiveOptions } from './archive-options.mjs'
 import { normalizeSelection, resolveSelection } from './archive-scope.mjs'
@@ -63,10 +63,17 @@ export function startReviewRun(ctx, { videoId }, body = {}) {
   })
 
   const month = budgetMonth(now)
+  const unlimited = process.env.MEDIA_AI_UNLIMITED_BUDGET === 'true'
   if (bills.length > 0) {
-    conflict(!!opt.budget, 'BUDGET_REQUIRED')
-    const available = opt.budget.budgetFen - opt.budget.reservedFen - opt.budget.settledFen
-    conflict(approvedLimitTotalFen <= available, 'BUDGET_EXCEEDED')
+    if (unlimited && !opt.budget) {
+      db.prepare(`INSERT OR IGNORE INTO project_budgets(tenant_id,project_id,budget_month,budget_fen,
+        reserved_fen,settled_fen,version,updated_by_person_id,updated_at) VALUES(?,?,?,?,0,0,1,?,?)`)
+        .run(tenant, card.project_id, month, UNLIMITED_BUDGET_FEN, person, now)
+    } else if (!unlimited) {
+      conflict(!!opt.budget, 'BUDGET_REQUIRED')
+      const available = opt.budget.budgetFen - opt.budget.reservedFen - opt.budget.settledFen
+      conflict(approvedLimitTotalFen <= available, 'BUDGET_EXCEEDED')
+    }
   }
 
   const approvalKey = ctx.key + ':approve'

@@ -67,7 +67,7 @@ test('v4 全部 STRICT，租户键、日期、片号、拍剪分离和稿件约�
   const { db, cut } = fixture(t)
   assert.ok(checkSchema(db))
   const tables = db.prepare("SELECT name,strict FROM pragma_table_list WHERE name NOT LIKE 'sqlite_%'").all()
-  assert.equal(tables.length,54)
+  assert.equal(tables.length,56)
   assert.ok(tables.every(row => row.strict === 1))
   const sequence = db.prepare("INSERT INTO video_number_sequences VALUES('test-a',?,?,?)")
   for (const prefix of ['DZ','TG','SS']) sequence.run(prefix,'261221',1)
@@ -169,7 +169,8 @@ test('纯身份导航，跨租户同编号隔离，过期与伪造会话均拒�
     canViewFunds:false,allowedActions:['handoff.repair','video.read'],
   } })
   const me = await call('/media/api/v1/me',requests.shoot)
-  assert.deepEqual(me,{ status:200,body:{ ...actors.shoot,domainRoles:['shooter'],canViewFunds:false,navigation:['videos','handoffs'] } })
+  assert.deepEqual(me,{ status:200,body:{ ...actors.shoot,domainRoles:['shooter'],canViewFunds:false,navigation:['videos','handoffs'],
+    desktopCapabilities:{ haitun:false,dailySync:false,materialSync:false,minimumBridgeVersion:'1.0.0' } } })
   assert.equal((await call(endpoint)).status,401)
   assert.equal((await call(endpoint,{ headers:{ ...requests.manage.headers,'x-role':'boss' } })).status,401)
   const other = exchangeSession(signed(undefined,{ tenantId:'test-b',personId:'shoot' }),ctx)

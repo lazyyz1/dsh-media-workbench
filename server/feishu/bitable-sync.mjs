@@ -5,7 +5,7 @@ import { calculateMetrics } from '../../shared/metrics/calculator.mjs'
 import { digest } from './block-builder.mjs'
 import { ensure } from './document-state.mjs'
 import { createWriteScheduler,guardedWrites } from './feishu-client.mjs'
-import { FULL,assertWritable,businessDay,tables,validId } from './kb-targets.mjs'
+import { FULL,assertWritable,businessDay,resolveTableTarget,validId } from './kb-targets.mjs'
 import { authorizeTable,textValue,validateFields,validateValue } from './bitable-schema.mjs'
 
 const serialize = createWriteScheduler({ interval: 0,appInterval: 0 })
@@ -66,11 +66,12 @@ function project(target,source,key,origins) {
   }
 }
 
-export async function syncBitableRecord({ db,client,tenantId,targetId,source,schema,assertAuthorized,approvedOrigins }) {
+export async function syncBitableRecord({ db,client,tenantId,targetId,source,schema,assertAuthorized,approvedOrigins,isolation }) {
   source = structuredClone(source)
   const key = businessKey(tenantId,targetId,source)
-  const target = tables[targetId]
-  const keys = [tenantId,targetId,key]
+  const target = resolveTableTarget(targetId,isolation)
+  const bindingKey = target.isolated ? `iso:${target.baseToken}:${target.tableId}:${key}` : key
+  const keys = [tenantId,targetId,bindingKey]
   const version = source.version
   ensure(count(version) > 0,'Invalid source version')
   const authorize = async () => {

@@ -34,7 +34,10 @@ export function MaterialSync({snapshot,day}){
      await checkIdentity({api,me:snapshot.me,current:()=>!signal.aborted},signal)
      const r=await window.harnessHaitun.sync({day:a,through:b})
      if(!r?.ok)throw Error(r?.message||'未读到完整素材明细，请检查日期与账号。')
-     if(!r.stored)throw Error('当前工作台未连接素材存储。')
+     if(!r.stored){
+       if(!r.report)throw Error('当前工作台未返回可保存的素材数据。')
+       await api(path+'/observations',{method:'POST',signal,body:{report:r.report}})
+     }
      await refresh()
    }catch(e){warn(e.message)}finally{wait(false)}
  }

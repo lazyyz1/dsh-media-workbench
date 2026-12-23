@@ -141,6 +141,22 @@ async function materials(c,win,range){
     report.rows?.length&&Buffer.byteLength(JSON.stringify(report))<=131072,'INCOMPLETE')
   return report
 }
+async function watchAccess(c,expectedKey,task){
+  let timer,failed=false
+  const abort=new Promise((_,reject)=>{
+    timer=setInterval(async()=>{
+      try{
+        if(c.closing||c.owner.isDestroyed()){failed=true;closeSource(c);reject(Error('CANCELLED'));return}
+        const liveKey=await identify(c)
+        if(liveKey!==expectedKey){failed=true;closeSource(c);reject(Error('NO_ACCESS'))}
+      }catch{
+        failed=true;closeSource(c);reject(Error('NO_ACCESS'))
+      }
+    },15000)
+  })
+  try{return await Promise.race([task,abort])}
+  finally{clearInterval(timer);if(failed)closeSource(c)}
+}
 async function invoke(event,command,input){
   const c=windows.get(event.sender.id)
   if(!c)return failure('UNTRUSTED')
@@ -170,11 +186,11 @@ async function invoke(event,command,input){
       check(opened,'NO_NETWORK')
       return {ok:true}
     }
-    const report=command==='materials'?await materials(c,source,input):await collect(c,source,input.day)
+    const report=await watchAccess(c,key,command==='materials'?materials(c,source,input):collect(c,source,input.day))
     assertCaller()
     check(key===await identify(c),'NO_ACCESS')
     assertCaller()
-    if(command==='materials'&&c.acceptReport){
+    if(command==='materials'&&c.local&&c.acceptReport){
       await c.acceptReport(report)
       source.hide()
       raise(c.owner)
@@ -194,13 +210,23 @@ async function invoke(event,command,input){
     return result
   }finally{if(started)c.busy=false}
 }
-function openMediaWorkbench({origin,startURL,namespace,local=false,acceptReport}){
-  check(!local||!app.isPackaged,'BAD_ORIGIN')
-  originFor(origin,local)
+function openMediaWorkbench({origin,startURL,namespace}){
+  originFor(origin,false)
+  const url=new URL(startURL)
+  check(url.origin===origin && !url.username&&!url.password&&officeDocument(startURL,origin),'BAD_ORIGIN')
+  check(typeof namespace==='string'&&namespace.length>=3)
+  return mountWindow({origin,startURL,namespace,local:false,acceptReport:null})
+}
+function openLocalMediaWorkbench({origin,startURL,namespace,acceptReport=null}){
+  check(!app.isPackaged,'BAD_ORIGIN')
+  originFor(origin,true)
   const url=new URL(startURL)
   check(url.origin===origin && !url.username&&!url.password&&
-    (officeDocument(startURL,origin)||local&&/^\/view\/[A-Za-z0-9_-]{32,90}$/.test(url.pathname)),'BAD_ORIGIN')
+    (officeDocument(startURL,origin)||/^\/view\/[A-Za-z0-9_-]{32,90}$/.test(url.pathname)),'BAD_ORIGIN')
   check(typeof namespace==='string'&&namespace.length>=3)
+  return mountWindow({origin,startURL,namespace,local:true,acceptReport})
+}
+function mountWindow({origin,startURL,namespace,local,acceptReport}){
   if(!registered){ipcMain.handle(channel,invoke);registered=true}
   const owner=new BrowserWindow({width:1456,height:958,minWidth:740,minHeight:590,autoHideMenuBar:true,
     title:local?'Harness · 新媒体工作台（本机）':'Harness · 新媒体工作台',backgroundColor:'#f4f7fb',
@@ -223,4 +249,4 @@ function openMediaWorkbench({origin,startURL,namespace,local=false,acceptReport}
   owner.loadURL(startURL).catch(()=>{if(!owner.isDestroyed())owner.setTitle('工作台连接失败 · 请重新打开')})
   return owner
 }
-module.exports={openMediaWorkbench}
+module.exports={openMediaWorkbench,openLocalMediaWorkbench}

@@ -23,7 +23,8 @@ test('桌面登录按主体与任期隔离，缺少资金或岗位授权时拒�
   for(const field of ['personId','tenantId','employmentEpoch','grantVersion','authzVersion']){
     assert.notEqual(principal({...me,[field]:typeof me[field]==='number'?2:'another'},origin),key)
   }
-  for(const bad of [{canViewFunds:false},{navigation:[]},{domainRoles:['editor']},{employmentEpoch:0},{}]){
+  assert.ok(principal({...me,employmentEpoch:0},origin))
+  for(const bad of [{canViewFunds:false},{navigation:[]},{domainRoles:['editor']},{employmentEpoch:-1},{grantVersion:0},{authzVersion:0},{desktopCapabilities:{haitun:false}},{}]){
     assert.throws(()=>principal(Object.keys(bad).length?{...me,...bad}:bad,origin),/NO_ACCESS/)
   }
 })

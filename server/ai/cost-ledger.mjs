@@ -4,6 +4,7 @@ import { audit } from '../auth/session-service.mjs'
 import { objectPolicy } from '../auth/object-policy.mjs'
 import { allowed,check,conflict,found,ids,integer,permit,receipt,shape } from '../services/workflow.mjs'
 
+export const UNLIMITED_BUDGET_FEN = 9007199254740991
 export const budgetMonth = (now=Date.now()) => new Date(now+28800000).toISOString().slice(0,7)
 const budgetKey = 'tenant_id=? AND project_id=? AND budget_month=?'
 const jobKey = 'tenant_id=? AND ai_job_id=?'
@@ -155,7 +156,22 @@ export function createCostLedger(db,tenantId,clock=Date.now) {
     audit(db,actorOf(j),'ai.settled',id,outcome,clock())
     return move(j,'SETTLED')
   })
-  return { get,reserve,intent,submitted,query,uncertain,settle }
+  // Release unsent reservations stranded across a UTC+8 month boundary without external charges.
+  const releaseExpiredMonth = id => transaction(db,() => {
+    let j = get(id)
+    conflict(j.status==='BUDGET_RESERVED' && !j.provider_job_id && j.budget_month!==budgetMonth(clock()),'JOB_STATE_CONFLICT')
+    const hold = db.prepare("SELECT amount_fen FROM ai_cost_ledger WHERE "+jobKey+" AND entry_kind='reserve'").get(tenantId,id)
+    const reserved = hold?.amount_fen ?? 0
+    conflict(reserved===j.estimated_fen,'INVALID_RESERVATION')
+    j = move(j,'CANCELLED')
+    conflict(db.prepare(`UPDATE project_budgets SET reserved_fen=reserved_fen-?,version=version+1,updated_at=?
+      WHERE ${budgetKey} AND reserved_fen>=?`).run(reserved,clock(),...budgetArgs(j),reserved).changes,'BUDGET_EXCEEDED')
+    entry(j,'release',reserved)
+    audit(db,actorOf(j),'ai.expired_month_released',id,'CANCELLED',clock())
+    audit(db,actorOf(j),'ai.settled',id,'CANCELLED',clock())
+    return move(j,'SETTLED')
+  })
+  return { get,reserve,intent,submitted,query,uncertain,settle,releaseExpiredMonth }
 }
 
 // Billing is a trusted, read-only dependency. Never interpret model JSON as a receipt.

@@ -6,6 +6,7 @@ import { dossierIdentitySchema,registerProtectedPages } from './migrations/002_d
 import { productionPipelineSchema } from './migrations/003_production_pipeline.mjs'
 import { crewDisplayLabelsSchema } from './migrations/004_crew_display_labels.mjs'
 import { workbenchExtensionsSchema, applyWorkbenchExtensions } from './migrations/005_workbench_extensions.mjs'
+import { haitunMaterialsSchema } from './migrations/006_haitun_materials.mjs'
 
 const migrations = [
   { sql: initialSchema },
@@ -13,6 +14,7 @@ const migrations = [
   { sql: productionPipelineSchema },
   { sql: crewDisplayLabelsSchema },
   { sql: workbenchExtensionsSchema, apply: applyWorkbenchExtensions },
+  { sql: haitunMaterialsSchema },
 ]
 export const LATEST_SCHEMA_VERSION = migrations.length
 

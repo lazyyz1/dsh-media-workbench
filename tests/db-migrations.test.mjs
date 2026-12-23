@@ -19,12 +19,12 @@ test('显式迁移、重开、备份恢复、版本拒绝和 SQLite 约束', t =
       assert.equal(Object.values(db.prepare('PRAGMA ' + key).get())[0], value)
     assert.equal(migrateDatabase(db), LATEST_SCHEMA_VERSION)
     assert.equal(migrateDatabase(db), LATEST_SCHEMA_VERSION)
-    assert.equal(LATEST_SCHEMA_VERSION, 5)
-    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length, 54)
-    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x => x.version),[1,2,3,4,5])
+    assert.equal(LATEST_SCHEMA_VERSION, 6)
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().length, 56)
+    assert.deepEqual(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(x => x.version),[1,2,3,4,5,6])
     db.exec("INSERT INTO video_number_sequences VALUES('test-a','DZ','261221',7)")
     db.prepare('VACUUM INTO ?').run(join(dir, 'copy.sqlite'))
-    db.exec('UPDATE schema_migrations SET version=6 WHERE version=5')
+    db.exec('UPDATE schema_migrations SET version=7 WHERE version=6')
   } finally { db.close() }
   for (const name of ['test.sqlite','copy.sqlite']) {
     const copy = openDatabase(join(dir, name), { create: false })
@@ -103,7 +103,7 @@ test('真实 v1 → v2 → v3 → v4 文件升级，写版本时故障整批回�
     assert.deepEqual(historical(),before)
     db.exec('DROP TRIGGER fail_v4')
     for (let i=0;i<2;i++) {
-      assert.equal(migrateDatabase(db),5)
+      assert.equal(migrateDatabase(db),6)
       assert.ok(checkSchema(db))
       assert.deepEqual(historical(),before)
     }
@@ -146,10 +146,10 @@ test('005 严格接管既有扩展表并拒绝半迁移或结构漂移', async t
   db1.exec("INSERT INTO videos VALUES('t1','V1','proj','edu','acc',1,0)")
   db1.exec(extensionGroups[1].tables[0][1])
   db1.exec("INSERT INTO original_lessons VALUES('t1','V1',1,1,'p1',1,1,1,'paid','标题','事实','动作',99)")
-  assert.equal(migrateDatabase(db1), 5)
+  assert.equal(migrateDatabase(db1), 6)
   assert.ok(checkSchema(db1))
   assert.equal(db1.prepare('SELECT title FROM original_lessons WHERE video_id=?').get('V1').title, '标题')
-  assert.equal(db1.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table'").get().n, 54)
+  assert.equal(db1.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table'").get().n, 56)
 
   // 2. Partial haitun_observations group (only 1 of 3 tables) must fail and roll back
   const db2 = v4()

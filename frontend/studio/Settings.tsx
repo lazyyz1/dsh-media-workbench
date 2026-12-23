@@ -37,15 +37,55 @@ export function RuleCenter({p}:{p:App}){
  </main>
 }
 export default function Settings({p}:{p:App}){
- const {db}=p
+ const {db,viewer:me}=p
+ const [grants,setGrants]=useState<any[]|null>(null)
+ const [busy,setBusy]=useState(false)
+ const [err,setErr]=useState('')
+ const roleOptions:[string,string][]=[['boss','老板/超级管理员'],['ops','运营'],['media_buyer','投手'],['shooter','拍摄'],['editor','剪辑']]
+ const loadGrants=async()=>{
+   if(!me.boss)return
+   setBusy(true);setErr('')
+   try{const r=await p.api('/admin/grants');setGrants(r.principals||[])}
+   catch(e:any){setErr(e?.message||'读取权限列表失败')}
+   finally{setBusy(false)}
+ }
+ useEffect(()=>{if(me.boss)void loadGrants()},[me.boss])
+ async function toggleRole(member:any,role:string){
+   if(busy)return
+   const existing=(member.roles||[]) as {projectId:string;businessLine:string;role:string}[]
+   const scope=existing[0]||{projectId:member.accounts?.[0]?.projectId||'default',businessLine:member.accounts?.[0]?.businessLine||'default'}
+   const hasRole=existing.some(r=>r.role===role)
+   const nextRoles=hasRole?existing.filter(r=>r.role!==role):[...existing,{projectId:scope.projectId,businessLine:scope.businessLine,role}]
+   const isCrew=nextRoles.some(r=>r.role==='shooter'||r.role==='editor'||r.role==='admin')
+   const nextAccounts=(member.accounts||[]).map((a:any)=>({...a,canViewFunds:isCrew?false:Boolean(a.canViewFunds)}))
+   setBusy(true);setErr('')
+   try{
+     await p.api('/admin/grants',{method:'POST',body:{
+       personId:member.personId,employmentEpoch:member.employmentEpoch,grantVersion:member.grantVersion,
+       roles:nextRoles,accounts:nextAccounts,
+     }})
+     p.toast('成员分工已更新')
+     await loadGrants()
+   }catch(e:any){setErr(e?.message||'保存失败')}
+   finally{setBusy(false)}
+ }
  return <main className="settings">
    <div className="between top">
      <div><h1>人员分工与发布账号</h1>
-       <p>从公司办公系统同步成员与账号，具体拍剪分工在每条作品上调整。</p></div>
+       <p>从公司办公系统同步成员与账号，超级管理员可在此调整新媒体内部角色，具体拍剪分工在每条作品上调整。</p></div>
      <button className="btn" onClick={()=>location.hash='#make?page=board'}>返回制作管理</button>
    </div>
+   {err&&<p className="notice" role="alert">{err}</p>}
    <section className="box stack"><h3>成员分工</h3>
-     {db.members.map(m=><div key={m.id} className="person-line"><div className="row" style={{flexWrap:'wrap',gap:'8px 14px'}}><b style={{whiteSpace:'nowrap'}}>{m.name}</b>
+     {me.boss&&grants?grants.map(m=><div key={m.personId} className="person-line">
+       <div className="row" style={{flexWrap:'wrap',gap:'8px 14px',alignItems:'center'}}>
+         <b style={{whiteSpace:'nowrap'}}>{m.displayName||m.personId}</b>
+         {roleOptions.map(([code,label])=><label key={code} style={{display:'inline-flex',alignItems:'center',gap:4,fontSize:13,cursor:'pointer'}}>
+           <input type="checkbox" disabled={busy} checked={(m.roles||[]).some((r:any)=>r.role===code)} onChange={()=>void toggleRole(m,code)}/>
+           <span>{label}</span>
+         </label>)}
+       </div>
+     </div>):db.members.map(m=><div key={m.id} className="person-line"><div className="row" style={{flexWrap:'wrap',gap:'8px 14px'}}><b style={{whiteSpace:'nowrap'}}>{m.name}</b>
      <span>{m.rights.join('、')||'作品协作人'}</span></div></div>)}
    </section>
    <section className="box stack"><h3>发布账号</h3>

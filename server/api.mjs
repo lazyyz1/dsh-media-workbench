@@ -17,6 +17,8 @@ import { createAuthorityClient, rejectSpoofed, requireAuthorized, localSession }
 import { navigationPolicy, objectPolicy } from './auth/object-policy.mjs'
 import { matchWorkflow,workflow } from './routes/workflows.mjs'
 import { createPlaybackAccess } from './storage/playback-access.mjs'
+import { readRuntimeControl } from './runtime/runtime-control.mjs'
+import { readWorkerHeartbeat } from './runtime/worker-heartbeat.mjs'
 
 const services = new Map([[paths.exchange, exchangeSession], [paths.revoke, applyEmploymentRevocation],
   [paths.grant, applyGrantChange]])
@@ -99,9 +101,16 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
   }
   function requireWritable() {
     if (recoveryHeld(config)) deny(503,'RECOVERY_HOLD')
+    if (!readRuntimeControl().MEDIA_MASTER_ENABLED) deny(503,'MEDIA_DISABLED')
   }
   function dossierEnabled() {
-    try { return !recoveryHeld(config) && dependencies.dossierAvailable?.() === true }
+    try {
+      const ctrl = readRuntimeControl()
+      if (recoveryHeld(config) || !ctrl.MEDIA_MASTER_ENABLED || !ctrl.MEDIA_AI_ENABLED || !ctrl.MEDIA_FEISHU_WRITE_ENABLED) return false
+      if (typeof dependencies.dossierAvailable === 'function') return dependencies.dossierAvailable() === true
+      if (config.production === true) return readWorkerHeartbeat(stateDir).dossierReady === true
+      return false
+    }
     catch { return false }
   }
   const playback = createPlaybackAccess()
@@ -188,8 +197,12 @@ export function createMediaApiServer(config = loadConfig(), dependencies = {}) {
       if (method === 'GET' && path === '/media/api/v1/me') {
         const grants = navigationPolicy(db, actor)
         if (!grants.domainRoles.length) deny(403, 'FORBIDDEN')
+        const ctrl = readRuntimeControl()
         const manager = grants.canViewFunds && grants.domainRoles.some(role=>role==='boss' || role==='ops')
+        const haitun = ctrl.MEDIA_MASTER_ENABLED && ctrl.MEDIA_HAITUN_ENABLED && grants.canViewFunds &&
+          grants.domainRoles.some(role=>role==='boss' || role==='ops' || role==='media_buyer')
         return send(200, { ...actor, ...grants, ...selfLabel(db,actor),
+          desktopCapabilities: { haitun, dailySync: haitun, materialSync: haitun, minimumBridgeVersion: '1.0.0' },
           ...manager && { dossierSyncEnabled:dossierEnabled() } })
       }
       if (method === 'GET' && ['summary','access'].includes(match?.[2])) {

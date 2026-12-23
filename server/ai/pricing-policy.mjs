@@ -21,9 +21,11 @@ export function estimateTaskBill(task, { transcriptChars = 0, durationMs = 0, pl
   } else if (task === 'doubao_asr') {
     extra = Math.min(30, Math.floor(Math.max(0, durationMs) / 60000) * 3)
   }
-  const estimatedFen = rate.baseEstimatedFen + extra
-  const approvedLimitFen = Math.max(rate.baseLimitFen + extra * 2, estimatedFen * 2)
-  return { task, estimatedFen, approvedLimitFen }
+  const baseEstimated = rate.baseEstimatedFen + extra
+  const approvedLimitFen = Math.max(rate.baseLimitFen + extra * 2, baseEstimated * 2)
+  // Reserve the worst-case approved limit atomically so concurrent review runs
+  // can never overshoot the monthly budget; settlement refunds the unused delta.
+  return { task, estimatedFen: approvedLimitFen, approvedLimitFen }
 }
 
 export function estimateRunBills(tasks, metrics = {}) {

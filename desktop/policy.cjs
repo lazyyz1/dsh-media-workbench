@@ -26,9 +26,12 @@ function siteDocument(url,reportOnly=false){
 }
 function principal(me,namespace) {
   if(!me || me.canViewFunds!==true || !me.navigation?.includes('funds') ||
+    me.desktopCapabilities?.haitun===false ||
     !me.domainRoles?.some(r=>['boss','ops','media_buyer'].includes(r)) ||
     ![me.tenantId,me.personId,namespace].every(v=>typeof v==='string' && v.length>0) ||
-    ![me.employmentEpoch,me.grantVersion,me.authzVersion].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('NO_ACCESS')
+    !Number.isSafeInteger(me.employmentEpoch) || me.employmentEpoch<0 ||
+    !Number.isSafeInteger(me.grantVersion) || me.grantVersion<=0 ||
+    !Number.isSafeInteger(me.authzVersion) || me.authzVersion<=0)throw Error('NO_ACCESS')
   return createHash('sha256').update(JSON.stringify([namespace,me.tenantId,me.personId,me.employmentEpoch,me.grantVersion,me.authzVersion])).digest('hex')
 }
 function checkRequest(command,input){

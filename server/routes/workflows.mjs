@@ -17,6 +17,9 @@ import * as publishing from '../services/publishing.mjs'
 import * as ads from '../services/performance.mjs'
 import * as haitun from '../services/haitun.mjs'
 import * as observations from '../services/haitun-observations.mjs'
+import * as haitunMaterials from '../services/haitun-materials.mjs'
+import * as adminGrants from '../services/admin-grants.mjs'
+import { readRuntimeControl } from '../runtime/runtime-control.mjs'
 import {saveRelaunch} from '../services/relaunches.mjs'
 import * as derivatives from '../services/derivatives.mjs'
 import { prepareImport } from '../services/ad-input.mjs'
@@ -105,6 +108,11 @@ const routes = [
   ['GET','/projects/:projectId/lines/:businessLine/accounts/:accountId/haitun-observations','haitun.read',observations.readObservations],
   ['GET','/projects/:projectId/lines/:businessLine/accounts/:accountId/haitun-observations/:originKey','haitun.read',observations.readOrigin],
   ['POST','/imports/haitun/associate','haitun.associate',observations.associateObservation,16384],
+  ['GET','/imports/haitun/materials','haitun.materials.read',haitunMaterials.readMaterials],
+  ['POST','/imports/haitun/materials/observations','haitun.materials.write',haitunMaterials.saveMaterialObservation,262144],
+  ['POST','/imports/haitun/materials','haitun.materials.decision',haitunMaterials.saveMaterialDecision,16384],
+  ['GET','/admin/grants','admin.grants.read',adminGrants.listDomainGrants],
+  ['POST','/admin/grants','admin.grants.write',adminGrants.saveDomainGrants,16384],
   ['POST','/imports/ad-candidates','funds.write',ads.importCandidates,2097152],
   ['POST','/imports/ad-candidates/:snapshotId/confirm','funds.confirm',ads.confirm],
   ['POST','/imports/ad-candidates/:snapshotId/reject','funds.reject',ads.reject],
@@ -199,6 +207,11 @@ async function dispatch(env,route,readBytes) {
   const { req,db,officeOrigin,authorityClient } = env
   const { action,method,params } = route
   const actor = localSession(req,db)
+  const ctrl = readRuntimeControl()
+  if (!ctrl.MEDIA_MASTER_ENABLED) deny(503,'MEDIA_DISABLED')
+  if (action.startsWith('upload.') && !ctrl.MEDIA_UPLOAD_ENABLED) deny(503,'UPLOAD_DISABLED')
+  if (['review.run','ai.approve'].includes(action) && !ctrl.MEDIA_AI_ENABLED) deny(503,'AI_DISABLED')
+  if ((action.startsWith('haitun.') || action==='funds.write') && !ctrl.MEDIA_HAITUN_ENABLED) deny(503,'HAITUN_DISABLED')
   if (action==='video.list' && req.url.includes('?')) {
     const query = new URLSearchParams(req.url.slice(req.url.indexOf('?')+1))
     const id = query.get('destinationId')
@@ -219,6 +232,7 @@ async function dispatch(env,route,readBytes) {
       reader:previewReader(env),storage:env.storage,archiveEnabled:env.archiveEnabled},params)}
   }
   if (action==='ai.budget.read' || action==='insights.read' || action==='haitun.read' || action==='funds.read' ||
+      action==='haitun.materials.read' || action==='admin.grants.read' ||
       method==='GET' && route.parts.at(-1).endsWith('-options')) {
     const current = await requireAuthorized(req,{ db,action,sensitive:true,authorityClient })
     return { status:200,body:route.run({ db,actor:current,tenant:current.tenantId,person:current.personId },params) }
