@@ -11,7 +11,7 @@ remaining() {
 }
 
 # Step 1: Immediate local kill-switch flip (takes effect within 1s even before service stop)
-CONTROL_FILE="${MEDIA_CONTROL_FILE:-/var/lib/dsh-media-workbench/runtime-control.json}"
+CONTROL_FILE="${MEDIA_CONTROL_FILE:-/var/lib/dsh-media/runtime-control.json}"
 if [ -d "$(dirname "$CONTROL_FILE")" ]; then
   tmp="${CONTROL_FILE}.tmp.$$"
   printf '{"MEDIA_MASTER_ENABLED":false,"MEDIA_UPLOAD_ENABLED":false,"MEDIA_PROCESS_ENABLED":false,"MEDIA_AI_ENABLED":false,"MEDIA_FEISHU_WRITE_ENABLED":false,"MEDIA_HAITUN_ENABLED":false}\n' > "$tmp" && mv -f "$tmp" "$CONTROL_FILE" || status=1
@@ -32,7 +32,7 @@ done
 
 # Step 4: Verify local media API port is no longer listening.
 if command -v curl >/dev/null 2>&1; then
-  if curl -fsS --max-time 2 http://127.0.0.1:4311/healthz >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 "http://127.0.0.1:${MEDIA_PORT:-3460}/healthz" >/dev/null 2>&1; then
     echo 'Media API still reachable on loopback.' >&2
     status=1
   fi

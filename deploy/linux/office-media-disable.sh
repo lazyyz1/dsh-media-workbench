@@ -5,9 +5,9 @@ set -eu
 umask 077
 [ "$(id -u)" = 0 ] || exit 64
 
-ENV_FILE="${OFFICE_MEDIA_ENV_FILE:-/etc/dsh-sales-workbench/office-media.env}"
-OFFICE_HEALTH_URL="${OFFICE_HEALTH_URL:-http://127.0.0.1:18790/office/api/health}"
-OFFICE_MEDIA_URL="${OFFICE_MEDIA_URL:-http://127.0.0.1:18790/media}"
+ENV_FILE="${OFFICE_MEDIA_ENV_FILE:-/etc/dsh-sales/office-media.env}"
+OFFICE_HEALTH_URL="${OFFICE_HEALTH_URL:-http://127.0.0.1:3083/office-healthz}"
+OFFICE_MEDIA_URL="${OFFICE_MEDIA_URL:-http://127.0.0.1:3083/media}"
 
 if [ -f "$ENV_FILE" ]; then
   tmp="${ENV_FILE}.tmp.$$"
